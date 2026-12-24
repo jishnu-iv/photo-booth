@@ -9,6 +9,7 @@ import '../services/camera_service.dart';
 import '../services/gesture_service.dart';
 import '../services/segmentation_service.dart';
 import '../services/settings.dart';
+import '../ui/hud.dart';
 import '../widgets.dart';
 import 'template_screen.dart';
 
@@ -157,33 +158,62 @@ class _CaptureScreenState extends State<CaptureScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final review = _stage == _Stage.review && _photoImage != null;
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
         children: [
-          if (_stage == _Stage.review && _photoImage != null)
+          if (review)
             BoothPhoto(image: _photoImage!)
           else
             const BoothCameraView(),
+          // Viewfinder overlay
+          HudFrame(
+            key: ValueKey(review),
+            color: review ? Hud.green : Hud.cyan,
+            scan: _stage == _Stage.ready,
+            inset: 20,
+            length: 70,
+          ),
 
-          // Countdown number
+          // Countdown: number inside a spinning reactor ring
           if (_stage == _Stage.countdown)
             Center(
-              child: TweenAnimationBuilder<double>(
-                key: ValueKey(_count),
-                tween: Tween(begin: 1.6, end: 1.0),
-                duration: const Duration(milliseconds: 500),
-                curve: Curves.easeOutBack,
-                builder: (_, scale, child) =>
-                    Transform.scale(scale: scale, child: child),
-                child: Text(
-                  '$_count',
-                  style: const TextStyle(
-                    fontSize: 320,
-                    fontWeight: FontWeight.w900,
-                    shadows: [Shadow(color: Colors.black87, blurRadius: 40)],
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TweenAnimationBuilder<double>(
+                    key: ValueKey(_count),
+                    tween: Tween(begin: 0, end: 1),
+                    duration: const Duration(milliseconds: 950),
+                    builder: (_, v, _) => ReactorRing(
+                      size: 420,
+                      progress: v,
+                      child: Transform.scale(
+                        scale:
+                            1.5 -
+                            0.5 *
+                                Curves.easeOutBack.transform(
+                                  (v * 2).clamp(0.0, 1.0),
+                                ),
+                        child: Text(
+                          '$_count',
+                          style: Hud.display(
+                            180,
+                            glowColor: Hud.cyan,
+                            weight: 900,
+                            spacing: 0,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(height: 20),
+                  Text(
+                    _count == 1 ? 'SMILE!' : 'GET READY',
+                    style: Hud.display(36, glowColor: Hud.magenta, spacing: 8),
+                  ),
+                ],
               ),
             ),
 
@@ -200,15 +230,33 @@ class _CaptureScreenState extends State<CaptureScreen> {
 
           // Top bar
           SafeArea(
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: IconButton.filledTonal(
-                  iconSize: 40,
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close),
-                ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(36, 36, 40, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Row(
+                    children: [
+                      HudIconButton(
+                        icon: Icons.close,
+                        onTap: () => Navigator.of(context).pop(),
+                      ),
+                      const Spacer(),
+                      review
+                          ? const HudTag('Capture OK', color: Hud.green)
+                          : const HudTag(
+                              'Live feed',
+                              color: Hud.magenta,
+                              blink: true,
+                            ),
+                    ],
+                  ),
+                  if (_stage == _Stage.ready &&
+                      GestureService.instance.enabled) ...[
+                    const SizedBox(height: 20),
+                    const BodyScanner(width: 100),
+                  ],
+                ],
               ),
             ),
           ),
@@ -226,10 +274,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
                     child: Text(
                       _error!,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.redAccent,
-                        fontSize: 20,
-                      ),
+                      style: Hud.label(22, color: Colors.redAccent),
                     ),
                   ),
                 if (_stage == _Stage.ready) _RaiseHandHint(armed: _armed),
@@ -287,57 +332,42 @@ class _RaiseHandHint extends StatelessWidget {
         final t = g.tracker;
         final progress = armed ? t.raiseProgress : 0.0;
         final String text;
+        var color = Hud.cyan;
         if (!t.personPresent) {
-          text = 'Step closer to the screen';
+          text = 'Step into the frame';
         } else if (!armed) {
           text = 'Get ready…';
         } else if (progress > 0) {
           text = 'Hold it…';
+          color = Hud.green;
         } else {
           text = 'Raise your hand ✋ to take the photo';
+          color = Hud.green;
         }
         return Padding(
           padding: const EdgeInsets.only(bottom: 28),
           child: Column(
             children: [
-              SizedBox(
-                width: 150,
-                height: 150,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    CircularProgressIndicator(
-                      value: progress,
-                      strokeWidth: 12,
-                      backgroundColor: Colors.white24,
-                      color: const Color(0xFF06B6D4),
-                    ),
-                    Center(
-                      child: AnimatedScale(
-                        scale: progress > 0 ? 1.15 : 1,
-                        duration: const Duration(milliseconds: 200),
-                        child: const Text('✋', style: TextStyle(fontSize: 72)),
-                      ),
-                    ),
-                  ],
+              ReactorRing(
+                size: 170,
+                progress: progress,
+                accent: Hud.green,
+                child: AnimatedScale(
+                  scale: progress > 0 ? 1.15 : 1,
+                  duration: const Duration(milliseconds: 200),
+                  child: const Text('✋', style: TextStyle(fontSize: 64)),
                 ),
               ),
               const SizedBox(height: 12),
-              Container(
+              HudPanel(
+                color: color,
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(999),
+                  horizontal: 28,
+                  vertical: 12,
                 ),
                 child: Text(
                   text,
-                  style: const TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w800,
-                  ),
+                  style: Hud.label(28, weight: FontWeight.w700),
                 ),
               ),
             ],

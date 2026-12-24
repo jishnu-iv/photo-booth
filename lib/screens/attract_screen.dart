@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/camera_service.dart';
 import '../services/gesture_service.dart';
 import '../services/settings.dart';
+import '../ui/hud.dart';
 import '../widgets.dart';
 import 'capture_screen.dart';
 import 'settings_screen.dart';
@@ -17,30 +18,23 @@ class AttractScreen extends StatefulWidget {
   State<AttractScreen> createState() => _AttractScreenState();
 }
 
-class _AttractScreenState extends State<AttractScreen>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _anim = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 6),
-  )..repeat();
-
-  StreamSubscription<void>? _waveSub;
+class _AttractScreenState extends State<AttractScreen> {
+  StreamSubscription<void>? _gestureSub;
 
   @override
   void initState() {
     super.initState();
     // Warm up the camera so the first visitor doesn't wait.
     CameraService.instance.init();
-    // Touchless start: wave at the screen.
-    _waveSub = GestureService.instance.waves.listen((_) {
+    // Touchless start: wave, or raise a hand and hold it.
+    _gestureSub = GestureService.instance.triggers.listen((_) {
       if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) _start();
     });
   }
 
   @override
   void dispose() {
-    _waveSub?.cancel();
-    _anim.dispose();
+    _gestureSub?.cancel();
     super.dispose();
   }
 
@@ -60,91 +54,103 @@ class _AttractScreenState extends State<AttractScreen>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Live camera behind a dim gradient: people see themselves and walk over.
-            const Opacity(opacity: 0.45, child: BoothCameraView()),
-            AnimatedBuilder(
-              animation: _anim,
-              builder: (_, _) => DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment(-1 + 2 * _anim.value, -1),
-                    end: Alignment(1 - 2 * _anim.value, 1),
-                    colors: const [
-                      Color(0xCC7C3AED),
-                      Color(0x6606B6D4),
-                      Color(0xCC0B0F1A),
-                    ],
-                  ),
+            // Live camera: people see themselves and walk over.
+            const Opacity(opacity: 0.5, child: BoothCameraView()),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0xE604060D),
+                    Color(0x5504060D),
+                    Color(0x6604060D),
+                    Color(0xF204060D),
+                  ],
+                  stops: [0, 0.3, 0.6, 1],
                 ),
               ),
             ),
+            const HudBackground(opaque: false),
+            const HudFrame(inset: 20, length: 70),
             SafeArea(
-              child: Column(
-                children: [
-                  const SizedBox(height: 80),
-                  Text(
-                    s.eventName,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 64,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 3,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 44),
+                child: Column(
+                  children: [
+                    const SizedBox(height: 32),
+                    const Row(
+                      children: [
+                        HudTag('System online', color: Hud.green, blink: true),
+                        Spacer(),
+                        HudClock(),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'PHOTO BOOTH',
-                    style: TextStyle(
-                      fontSize: 32,
-                      letterSpacing: 12,
-                      color: Colors.white70,
-                    ),
-                  ),
-                  const Spacer(),
-                  AnimatedBuilder(
-                    animation: _anim,
-                    builder: (_, child) {
-                      final t = (_anim.value * 6) % 1;
-                      return Transform.scale(
-                        scale: 1 + 0.06 * (1 - (2 * t - 1).abs()),
-                        child: child,
-                      );
-                    },
-                    child: Container(
-                      width: 240,
-                      height: 240,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: LinearGradient(
-                          colors: [Color(0xFF7C3AED), Color(0xFF06B6D4)],
+                    const SizedBox(height: 56),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        s.eventName.toUpperCase(),
+                        textAlign: TextAlign.center,
+                        style: Hud.display(
+                          54,
+                          glowColor: Hud.cyan,
+                          weight: 900,
+                          spacing: 4,
                         ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Color(0x997C3AED),
-                            blurRadius: 60,
-                            spreadRadius: 10,
-                          ),
-                        ],
-                      ),
-                      child: const Icon(
-                        Icons.photo_camera,
-                        size: 120,
-                        color: Colors.white,
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 40),
-                  const Text(
-                    'Tap anywhere to take a photo!',
-                    style: TextStyle(fontSize: 36, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 24),
-                  const _WaveHint(),
-                  const SizedBox(height: 90),
-                ],
+                    const SizedBox(height: 16),
+                    Text(
+                      'AI  PHOTO  BOOTH',
+                      style: Hud.label(
+                        28,
+                        color: Hud.magenta,
+                        weight: FontWeight.w700,
+                        spacing: 12,
+                      ).copyWith(shadows: Hud.glow(Hud.magenta, 12)),
+                    ),
+                    if (s.hashtag.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        s.hashtag,
+                        style: Hud.label(22, color: Hud.dim, spacing: 3),
+                      ),
+                    ],
+                    const Spacer(),
+                    ListenableBuilder(
+                      listenable: GestureService.instance,
+                      builder: (_, _) {
+                        final g = GestureService.instance;
+                        return ReactorRing(
+                          size: 320,
+                          progress: g.enabled ? g.tracker.raiseProgress : 0,
+                          accent: Hud.green,
+                          child: Icon(
+                            Icons.photo_camera_outlined,
+                            size: 110,
+                            color: Colors.white,
+                            shadows: Hud.glow(Hud.cyan, 20),
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 36),
+                    Blink(
+                      period: const Duration(milliseconds: 1100),
+                      child: Text(
+                        'TOUCH TO START',
+                        style: Hud.display(30, glowColor: Hud.cyan, spacing: 6),
+                      ),
+                    ),
+                    const Spacer(),
+                    const _GesturePanel(),
+                    const SizedBox(height: 48),
+                  ],
+                ),
               ),
             ),
-            // Hidden staff corner: long-press top-right for 2s to open settings.
+            // Hidden staff corner: long-press top-right to open settings.
             Positioned(
               top: 0,
               right: 0,
@@ -164,9 +170,10 @@ class _AttractScreenState extends State<AttractScreen>
   }
 }
 
-/// "Wave to start" pill. Lights up when someone is standing in front.
-class _WaveHint extends StatelessWidget {
-  const _WaveHint();
+/// Live gesture status: body scanner + what to do. Turns green when a
+/// visitor is detected.
+class _GesturePanel extends StatelessWidget {
+  const _GesturePanel();
 
   @override
   Widget build(BuildContext context) {
@@ -174,23 +181,42 @@ class _WaveHint extends StatelessWidget {
       listenable: GestureService.instance,
       builder: (context, _) {
         final g = GestureService.instance;
-        if (!g.enabled) return const SizedBox(height: 64);
-        final here = g.tracker.personPresent;
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            color: here ? const Color(0xFF06B6D4) : Colors.white12,
-            boxShadow: here
-                ? const [BoxShadow(color: Color(0x9906B6D4), blurRadius: 30)]
-                : null,
-          ),
-          child: Text(
-            here
-                ? 'Hi there! Wave 👋 to start'
-                : 'or just wave 👋 at the screen',
-            style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+        if (!g.enabled) return const SizedBox.shrink();
+        final t = g.tracker;
+        final (String head, Color color) = !t.personPresent
+            ? ('Scanning for visitors', Hud.cyan)
+            : t.handRaised
+            ? ('Hold it…', Hud.green)
+            : ('Visitor detected', Hud.green);
+        return HudPanel(
+          color: color,
+          padding: const EdgeInsets.all(18),
+          child: Row(
+            children: [
+              const BodyScanner(width: 110),
+              const SizedBox(width: 22),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    HudTag(head, color: color, blink: !t.personPresent),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Wave 👋 or raise your hand ✋ to start',
+                      style: Hud.label(28, weight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      t.personPresent
+                          ? 'Keep your hand up for a second'
+                          : 'Stand 1–2 m in front of the screen',
+                      style: Hud.label(20, color: Hud.dim),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         );
       },

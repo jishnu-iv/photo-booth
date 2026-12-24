@@ -10,6 +10,7 @@ import 'services/gesture_service.dart';
 import 'services/idle.dart';
 import 'services/settings.dart';
 import 'services/share_server.dart';
+import 'ui/hud.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -81,10 +82,16 @@ class _PhotoBoothAppState extends State<PhotoBoothApp>
       navigatorKey: navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        brightness: Brightness.dark,
-        colorSchemeSeed: const Color(0xFF7C3AED),
-        scaffoldBackgroundColor: const Color(0xFF0B0F1A),
         useMaterial3: true,
+        fontFamily: 'Rajdhani',
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Hud.cyan,
+          brightness: Brightness.dark,
+          primary: Hud.cyan,
+          secondary: Hud.magenta,
+          surface: const Color(0xFF0A1020),
+        ),
+        scaffoldBackgroundColor: Hud.bg,
       ),
       builder: (context, child) => Listener(
         behavior: HitTestBehavior.translucent,

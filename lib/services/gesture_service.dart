@@ -26,10 +26,11 @@ class BodyPoints {
 
 /// Pure gesture logic (no camera / ML Kit), so it can be unit-tested.
 ///
-/// * **Raised hand**: a wrist clearly above the shoulders, held for
-///   [holdSeconds] (short detection gaps are tolerated).
-/// * **Wave**: a wrist above shoulder level moving side to side, at least two
-///   direction changes within [waveWindow] seconds.
+/// * **Raised hand**: a wrist above the shoulders (about face height),
+///   held for [holdSeconds] (short detection gaps are tolerated).
+/// * **Wave**: a wrist at chest height or above moving side to side. On fast
+///   devices two direction changes are needed; on slow ones (few samples in
+///   the window) one clear back-and-forth is enough.
 ///
 /// Only a person close to the screen counts (shoulder width at least
 /// [minShoulderFraction] of the frame), so passers-by in the background
@@ -37,10 +38,21 @@ class BodyPoints {
 class GestureTracker {
   static const holdSeconds = 1.0;
   static const waveWindow = 2.0;
-  static const minShoulderFraction = 0.12;
-  static const _gapTolerance = 0.35;
-  static const _waveAmplitude = 0.22; // in shoulder widths
+  static const minShoulderFraction = 0.10;
+
+  /// Wrist must be this many shoulder widths above the shoulder line to count
+  /// as a raised hand (0.25 ≈ face height).
+  static const raiseLevel = 0.25;
+
+  /// Wave samples count from this many shoulder widths *below* the shoulder
+  /// line upwards (chest height), since many people wave low.
+  static const waveLevel = 0.35;
+  static const _gapTolerance = 0.6;
+  static const _waveAmplitude = 0.25; // in shoulder widths
   static const _waveCooldown = 2.0;
+
+  /// Fewer samples than this in the wave window = slow device.
+  static const _slowSamples = 8;
 
   bool personPresent = false;
   bool handRaised = false;
@@ -50,6 +62,7 @@ class GestureTracker {
 
   double? _raiseStart;
   double _lastRaisedT = -100;
+  double _lastSeenT = -100;
   double _lastWaveT = -100;
   final _history = <(double, double)>[]; // (time, x in shoulder widths)
 
@@ -64,19 +77,24 @@ class GestureTracker {
   /// Feed one detection result at time [t] (seconds). Returns true when a
   /// wave was just detected.
   bool update(BodyPoints? b, double t) {
+    _history.removeWhere((e) => t - e.$1 > waveWindow);
     final sw = b == null ? 0.0 : (b.leftShoulder - b.rightShoulder).distance;
     if (b == null || sw < b.frameWidth * minShoulderFraction) {
-      // Nobody close enough. Tolerate brief misses before resetting.
-      if (t - _lastRaisedT > _gapTolerance) {
+      // Nobody close enough. Tolerate brief misses (motion blur, a dropped
+      // frame) before resetting anything.
+      if (t - _lastSeenT > _gapTolerance) {
         personPresent = false;
+        _history.clear();
+      }
+      if (t - _lastRaisedT > _gapTolerance) {
         handRaised = false;
         raiseProgress = 0;
         _raiseStart = null;
       }
-      _history.clear();
       return false;
     }
     personPresent = true;
+    _lastSeenT = t;
     final shoulderY = (b.leftShoulder.dy + b.rightShoulder.dy) / 2;
     final centerX = (b.leftShoulder.dx + b.rightShoulder.dx) / 2;
 
@@ -87,7 +105,7 @@ class GestureTracker {
     }
 
     // Raised hand + hold timer
-    final raised = wrist != null && wrist.dy < shoulderY - 0.5 * sw;
+    final raised = wrist != null && wrist.dy < shoulderY - raiseLevel * sw;
     if (raised) {
       _lastRaisedT = t;
       _raiseStart ??= t;
@@ -99,14 +117,14 @@ class GestureTracker {
         ? 0
         : ((t - _raiseStart!) / holdSeconds).clamp(0.0, 1.0);
 
-    // Wave: side-to-side motion of a wrist above shoulder level
-    if (wrist != null && wrist.dy < shoulderY) {
+    // Wave: side-to-side motion of a wrist at chest height or above
+    if (wrist != null && wrist.dy < shoulderY + waveLevel * sw) {
       _history.add((t, (wrist.dx - centerX) / sw));
     }
-    _history.removeWhere((e) => t - e.$1 > waveWindow);
-    if (_history.length >= 4 &&
+    final needed = _history.length < _slowSamples ? 1 : 2;
+    if (_history.length >= 3 &&
         t - _lastWaveT > _waveCooldown &&
-        _reversals() >= 2) {
+        _reversals() >= needed) {
       _lastWaveT = t;
       _history.clear();
       return true;
@@ -136,7 +154,7 @@ class GestureTracker {
 
 /// Runs ML Kit pose detection on the live camera stream and turns it into
 /// gestures. Screens listen to it (for the raise-hand progress ring) and to
-/// [waves] (wave-to-start).
+/// [triggers] (wave or raise-hand to start).
 class GestureService extends ChangeNotifier {
   GestureService._();
   static final GestureService instance = GestureService._();
@@ -144,6 +162,12 @@ class GestureService extends ChangeNotifier {
   final tracker = GestureTracker();
   final _waves = StreamController<void>.broadcast();
   Stream<void> get waves => _waves.stream;
+
+  /// Fires on a wave **or** when a raised hand has been held long enough.
+  /// Used for touchless start.
+  final _triggers = StreamController<void>.broadcast();
+  Stream<void> get triggers => _triggers.stream;
+  bool _raiseFired = false;
 
   PoseDetector? _detector;
   final _clock = Stopwatch()..start();
@@ -249,7 +273,13 @@ class GestureService extends ChangeNotifier {
       }
       fps = fps * 0.8 + (1000 / dt.clamp(1, 5000)) * 0.2;
       notifyListeners();
-      if (wave && _pauses == 0) _waves.add(null);
+      final raiseDone = tracker.raiseProgress >= 1;
+      final raiseEdge = raiseDone && !_raiseFired;
+      _raiseFired = raiseDone;
+      if (_pauses == 0) {
+        if (wave) _waves.add(null);
+        if (wave || raiseEdge) _triggers.add(null);
+      }
     } catch (e) {
       status = 'error: $e';
     } finally {
@@ -261,9 +291,9 @@ class GestureService extends ChangeNotifier {
   BodyPoints? _mainPerson(List<Pose> poses, double frameW) {
     BodyPoints? best;
     var bestW = 0.0;
-    Offset? pt(Pose p, PoseLandmarkType t) {
+    Offset? pt(Pose p, PoseLandmarkType t, [double min = 0.5]) {
       final l = p.landmarks[t];
-      return (l == null || l.likelihood < 0.5) ? null : Offset(l.x, l.y);
+      return (l == null || l.likelihood < min) ? null : Offset(l.x, l.y);
     }
 
     for (final p in poses) {
@@ -276,8 +306,9 @@ class GestureService extends ChangeNotifier {
         best = BodyPoints(
           leftShoulder: ls,
           rightShoulder: rs,
-          leftWrist: pt(p, PoseLandmarkType.leftWrist),
-          rightWrist: pt(p, PoseLandmarkType.rightWrist),
+          // A waving hand is motion-blurred, so ML Kit is less sure of it.
+          leftWrist: pt(p, PoseLandmarkType.leftWrist, 0.3),
+          rightWrist: pt(p, PoseLandmarkType.rightWrist, 0.3),
           frameWidth: frameW,
         );
       }

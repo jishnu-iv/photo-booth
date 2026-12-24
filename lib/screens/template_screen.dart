@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../services/ai_service.dart';
 import '../services/settings.dart';
 import '../templates/templates.dart';
+import '../ui/hud.dart';
 import '../widgets.dart';
 import 'ai_result_screen.dart';
 import 'result_screen.dart';
@@ -80,10 +81,11 @@ class _TemplateScreenState extends State<TemplateScreen> {
         Center(
           child: _cutoutDone
               ? Text(
-                  'Not available',
-                  style: TextStyle(
-                    fontSize: big ? 28 : 16,
-                    fontWeight: FontWeight.w700,
+                  'NOT AVAILABLE',
+                  style: Hud.label(
+                    big ? 28 : 16,
+                    weight: FontWeight.w700,
+                    spacing: 3,
                   ),
                 )
               : Column(
@@ -92,12 +94,9 @@ class _TemplateScreenState extends State<TemplateScreen> {
                     const CircularProgressIndicator(),
                     if (big) ...[
                       const SizedBox(height: 16),
-                      const Text(
-                        'Removing background…',
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.w700,
-                        ),
+                      Text(
+                        'REMOVING BACKGROUND…',
+                        style: Hud.display(20, glowColor: Hud.cyan),
                       ),
                     ],
                   ],
@@ -109,77 +108,83 @@ class _TemplateScreenState extends State<TemplateScreen> {
 
   /// Big preview for an AI style: the visitor's photo with a style banner.
   Widget _aiCard(AiScene style, Widget photo) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          photo,
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.transparent,
-                  style.colors.first.withValues(alpha: 0.6),
-                  style.colors.last.withValues(alpha: 0.95),
-                ],
-                stops: const [0.35, 0.7, 1],
-              ),
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        photo,
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.transparent,
+                style.colors.first.withValues(alpha: 0.6),
+                style.colors.last.withValues(alpha: 0.95),
+              ],
+              stops: const [0.35, 0.7, 1],
             ),
           ),
-          Positioned(
-            left: 28,
-            right: 28,
-            bottom: 28,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(style.icon, size: 44),
-                    const SizedBox(width: 12),
-                    Text(
-                      style.name,
-                      style: const TextStyle(
-                        fontSize: 40,
-                        fontWeight: FontWeight.w900,
+        ),
+        const HudFrame(color: Hud.magenta, inset: 16, length: 44),
+        Positioned(
+          left: 32,
+          right: 32,
+          bottom: 32,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const HudTag('AI scene', color: Hud.magenta, blink: true),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Icon(style.icon, size: 44, shadows: Hud.glow(Colors.white)),
+                  const SizedBox(width: 14),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        style.name.toUpperCase(),
+                        style: Hud.display(34, glowColor: Hud.magenta),
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  '✨ AI changes only the background and colours.\nYou stay 100% original · about 20–60 seconds.',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'AI changes only the background and colours.\nYou stay 100% original · about 20–60 seconds.',
+                style: Hud.label(22, weight: FontWeight.w700),
+              ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
   Widget _aiRow() {
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.only(top: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsets.only(left: 24, bottom: 8),
+          Padding(
+            padding: const EdgeInsets.only(left: 28, bottom: 10),
             child: Text(
-              '✨ AI Scenes',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900),
+              '✦ AI SCENES',
+              style: Hud.display(
+                20,
+                color: Hud.magenta,
+                glowColor: Hud.magenta,
+              ),
             ),
           ),
           SizedBox(
-            height: 120,
+            height: 124,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 24),
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 6),
               itemCount: kAiScenes.length,
               separatorBuilder: (_, _) => const SizedBox(width: 16),
               itemBuilder: (_, i) {
@@ -189,25 +194,35 @@ class _TemplateScreenState extends State<TemplateScreen> {
                   onTap: () => setState(() => _ai = i),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 200),
-                    width: 150,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(16),
+                    width: 156,
+                    decoration: ShapeDecoration(
                       gradient: LinearGradient(colors: st.colors),
-                      border: Border.all(
-                        color: selected ? Colors.white : Colors.transparent,
-                        width: 5,
+                      shape: Hud.shape(
+                        cut: 16,
+                        side: selected ? Colors.white : Colors.white24,
+                        width: selected ? 4 : 1.5,
                       ),
+                      shadows: selected
+                          ? [
+                              BoxShadow(
+                                color: Hud.magenta.withValues(alpha: 0.7),
+                                blurRadius: 22,
+                              ),
+                            ]
+                          : null,
                     ),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(st.icon, size: 44),
+                        Icon(st.icon, size: 42),
                         const SizedBox(height: 6),
                         Text(
-                          st.name,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
+                          st.name.toUpperCase(),
+                          textAlign: TextAlign.center,
+                          style: Hud.label(
+                            17,
+                            weight: FontWeight.w700,
+                            spacing: 1.5,
                           ),
                         ),
                       ],
@@ -231,129 +246,179 @@ class _TemplateScreenState extends State<TemplateScreen> {
     final ready = ai != null
         ? _cutoutDone
         : (!current.needsCutout || _cutout != null);
+    final accent = ai != null ? Hud.magenta : Hud.cyan;
     return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-              child: Row(
-                children: [
-                  IconButton.filledTonal(
-                    iconSize: 40,
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.arrow_back),
-                  ),
-                  const SizedBox(width: 20),
-                  const Text(
-                    'Pick your style',
-                    style: TextStyle(fontSize: 40, fontWeight: FontWeight.w900),
-                  ),
-                ],
+      body: HudBackground(
+        child: SafeArea(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(28, 28, 28, 0),
+                child: Row(
+                  children: [
+                    HudIconButton(
+                      icon: Icons.arrow_back,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                    const SizedBox(width: 22),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'SELECT STYLE',
+                            style: Hud.display(34, glowColor: Hud.cyan),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '// tap a style to preview it',
+                            style: Hud.label(20, color: Hud.dim),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            // Big preview
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: AspectRatio(
-                  aspectRatio: kCanvasSize.width / kCanvasSize.height,
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 250),
-                    child: KeyedSubtree(
-                      key: ValueKey('$_selected-$_ai-${_cutout != null}'),
-                      child: ai != null
-                          ? _aiCard(ai, photo)
-                          : _canvas(current, photo, big: true),
+              // Big preview
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: kCanvasSize.width / kCanvasSize.height,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 250),
+                        decoration: ShapeDecoration(
+                          color: Colors.black,
+                          shape: Hud.shape(cut: 28),
+                          shadows: [
+                            BoxShadow(
+                              color: accent.withValues(alpha: 0.45),
+                              blurRadius: 32,
+                            ),
+                          ],
+                        ),
+                        foregroundDecoration: ShapeDecoration(
+                          shape: Hud.shape(
+                            cut: 28,
+                            side: accent.withValues(alpha: 0.9),
+                            width: 3,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 250),
+                          child: KeyedSubtree(
+                            key: ValueKey('$_selected-$_ai-${_cutout != null}'),
+                            child: ai != null
+                                ? _aiCard(ai, photo)
+                                : _canvas(current, photo, big: true),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            // Thumbnails
-            SizedBox(
-              height: 300,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                itemCount: kTemplates.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 20),
-                itemBuilder: (_, i) {
-                  final t = kTemplates[i];
-                  final selected = _ai == null && i == _selected;
-                  return GestureDetector(
-                    onTap: _available(t)
-                        ? () => setState(() {
-                            _selected = i;
-                            _ai = null;
-                          })
-                        : null,
-                    child: Column(
-                      children: [
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          height: 240,
-                          width: 180,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: selected
-                                  ? const Color(0xFF06B6D4)
-                                  : Colors.white24,
-                              width: selected ? 6 : 2,
+              // Thumbnails
+              SizedBox(
+                height: 296,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 28,
+                    vertical: 8,
+                  ),
+                  itemCount: kTemplates.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 20),
+                  itemBuilder: (_, i) {
+                    final t = kTemplates[i];
+                    final selected = _ai == null && i == _selected;
+                    return GestureDetector(
+                      onTap: _available(t)
+                          ? () => setState(() {
+                              _selected = i;
+                              _ai = null;
+                            })
+                          : null,
+                      child: Column(
+                        children: [
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 200),
+                            height: 232,
+                            width: 174,
+                            decoration: ShapeDecoration(
+                              color: Colors.black,
+                              shape: Hud.shape(cut: 16),
+                              shadows: selected
+                                  ? [
+                                      BoxShadow(
+                                        color: Hud.cyan.withValues(alpha: 0.6),
+                                        blurRadius: 20,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            foregroundDecoration: ShapeDecoration(
+                              shape: Hud.shape(
+                                cut: 16,
+                                side: selected ? Hud.cyan : Colors.white24,
+                                width: selected ? 4 : 1.5,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: _canvas(t, photo),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            t.name.toUpperCase(),
+                            style: Hud.label(
+                              18,
+                              color: selected ? Hud.cyan : Hud.dim,
+                              weight: FontWeight.w700,
+                              spacing: 2,
                             ),
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: _canvas(t, photo),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          t.name,
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: selected
-                                ? FontWeight.w800
-                                : FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-            if (BoothSettings.instance.aiEnabled) _aiRow(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
-              child: BigButton(
-                icon: ai != null ? Icons.auto_awesome : Icons.check_circle,
-                label: ai != null ? 'Create with AI' : 'Create my photo',
-                onTap: !ready
-                    ? null
-                    : ai != null
-                    ? () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => AiResultScreen(
-                            style: ai,
-                            photo: widget.photo,
-                            image: widget.image,
-                            cutout: _cutout,
-                          ),
-                        ),
-                      )
-                    : () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => ResultScreen(
-                            template: current,
-                            photo: widget.photo,
-                            image: widget.image,
-                            cutout: _cutout,
-                          ),
-                        ),
+                        ],
                       ),
+                    );
+                  },
+                ),
               ),
-            ),
-          ],
+              if (BoothSettings.instance.aiEnabled) _aiRow(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 18, 24, 40),
+                child: BigButton(
+                  icon: ai != null ? Icons.auto_awesome : Icons.check_circle,
+                  label: ai != null ? 'Create with AI' : 'Create my photo',
+                  onTap: !ready
+                      ? null
+                      : ai != null
+                      ? () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => AiResultScreen(
+                              style: ai,
+                              photo: widget.photo,
+                              image: widget.image,
+                              cutout: _cutout,
+                            ),
+                          ),
+                        )
+                      : () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => ResultScreen(
+                              template: current,
+                              photo: widget.photo,
+                              image: widget.image,
+                              cutout: _cutout,
+                            ),
+                          ),
+                        ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

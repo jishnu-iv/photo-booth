@@ -65,6 +65,21 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
+  # Futuristic UI fonts (SIL Open Font License, see assets/fonts/OFL-*.txt).
+  # Bundled so they work offline at the event.
+  fonts:
+    - family: Orbitron
+      fonts:
+        - asset: assets/fonts/Orbitron.ttf
+    - family: Rajdhani
+      fonts:
+        - asset: assets/fonts/Rajdhani-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Rajdhani-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Rajdhani-Bold.ttf
+          weight: 700
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

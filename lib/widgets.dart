@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'services/camera_service.dart';
 import 'services/settings.dart';
+import 'ui/hud.dart';
 
 /// The captured photo, with the rotation/mirror fixes from settings applied.
 /// Fills (cover) whatever box it is placed in.
@@ -121,7 +122,7 @@ class BoothCameraView extends StatelessWidget {
   }
 }
 
-/// Big rounded gradient button for touch kiosks.
+/// Big neon HUD button (chamfered corners) for touch kiosks.
 class BigButton extends StatelessWidget {
   const BigButton({
     super.key,
@@ -137,38 +138,47 @@ class BigButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final shape = Hud.shape(
+      cut: 22,
+      side: secondary ? Hud.cyan.withValues(alpha: 0.8) : null,
+    );
+    final fg = secondary ? Hud.cyan : Colors.white;
     return Opacity(
       opacity: onTap == null ? 0.4 : 1,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(999),
+          customBorder: shape,
           onTap: onTap,
           child: Ink(
             padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              color: secondary ? Colors.white12 : null,
+            decoration: ShapeDecoration(
+              shape: shape,
+              color: secondary ? const Color(0x2200E5FF) : null,
               gradient: secondary
                   ? null
                   : const LinearGradient(
-                      colors: [Color(0xFF7C3AED), Color(0xFF06B6D4)],
+                      colors: [Color(0xFF00B8D9), Color(0xFF7C3AED)],
                     ),
+              shadows: secondary || onTap == null
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Hud.cyan.withValues(alpha: 0.4),
+                        blurRadius: 28,
+                      ),
+                    ],
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (icon != null) ...[
-                  Icon(icon, size: 34, color: Colors.white),
+                  Icon(icon, size: 32, color: fg),
                   const SizedBox(width: 14),
                 ],
                 Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                  ),
+                  label.toUpperCase(),
+                  style: Hud.display(22, color: fg, spacing: 2.5),
                 ),
               ],
             ),
