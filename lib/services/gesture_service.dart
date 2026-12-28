@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
 
 import 'camera_service.dart';
@@ -17,11 +17,17 @@ class BodyPoints {
     required this.rightShoulder,
     this.leftWrist,
     this.rightWrist,
+    this.leftElbow,
+    this.rightElbow,
     required this.frameWidth,
   });
   final Offset leftShoulder, rightShoulder;
-  final Offset? leftWrist, rightWrist;
+  final Offset? leftWrist, rightWrist, leftElbow, rightElbow;
   final double frameWidth;
+
+  double get shoulderWidth => (leftShoulder - rightShoulder).distance;
+  double get shoulderY => (leftShoulder.dy + rightShoulder.dy) / 2;
+  double get centerX => (leftShoulder.dx + rightShoulder.dx) / 2;
 }
 
 /// Pure gesture logic (no camera / ML Kit), so it can be unit-tested.
@@ -152,6 +158,130 @@ class GestureTracker {
   }
 }
 
+/// Detects a hand swipe: a wrist moving quickly sideways in one direction.
+///
+/// Works in image coordinates (+1 = towards larger x). The caller flips the
+/// sign when the screen shows a mirrored preview.
+class SwipeTracker {
+  /// The movement must happen within this time...
+  static const window = 0.8;
+
+  /// ...and cover at least this many shoulder widths.
+  static const distance = 0.7;
+
+  /// Wrist must be above this many shoulder widths below the shoulder line
+  /// (roughly the belly button), so swinging arms while walking don't count.
+  static const handLevel = 1.0;
+
+  /// Same-direction swipes need this gap (one swipe = one step).
+  static const repeatGap = 0.6;
+
+  /// After a swipe, the hand coming back the other way is ignored for this
+  /// long, so "swipe left, return hand" doesn't step back again.
+  static const reverseBlock = 1.5;
+
+  final _hist = [<(double, double)>[], <(double, double)>[]];
+  double _lastT = -100;
+  int _lastDir = 0;
+
+  void reset() {
+    for (final h in _hist) {
+      h.clear();
+    }
+    _lastT = -100;
+    _lastDir = 0;
+  }
+
+  /// Returns -1 / +1 when a swipe towards smaller / larger x was just
+  /// detected, otherwise 0.
+  int update(BodyPoints? b, double t) {
+    for (final h in _hist) {
+      h.removeWhere((e) => t - e.$1 > window);
+    }
+    if (b == null) return 0;
+    final sw = b.shoulderWidth;
+    if (sw < b.frameWidth * GestureTracker.minShoulderFraction) return 0;
+    final wrists = [b.leftWrist, b.rightWrist];
+    for (var i = 0; i < 2; i++) {
+      final w = wrists[i];
+      if (w != null && w.dy < b.shoulderY + handLevel * sw) {
+        _hist[i].add((t, (w.dx - b.centerX) / sw));
+      } else {
+        _hist[i].clear();
+      }
+    }
+    if (t - _lastT < repeatGap) return 0;
+    for (final h in _hist) {
+      if (h.length < 2) continue;
+      final last = h.last.$2;
+      var minX = last, maxX = last;
+      for (final (_, x) in h) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+      final dir = last - minX >= distance
+          ? 1
+          : maxX - last >= distance
+          ? -1
+          : 0;
+      if (dir == 0) continue;
+      if (dir == -_lastDir && t - _lastT < reverseBlock) {
+        h.clear(); // the hand returning after the previous swipe
+        continue;
+      }
+      _lastT = t;
+      _lastDir = dir;
+      for (final hh in _hist) {
+        hh.clear();
+      }
+      return dir;
+    }
+    return 0;
+  }
+}
+
+/// Turns per-frame "thumbs up seen" results into one confirm event after
+/// the thumb has been held up for [hold] seconds. The thumb must go down
+/// again before it can fire a second time.
+class ThumbTracker {
+  static const hold = 0.6;
+  static const _gap = 0.45;
+
+  double progress = 0;
+  double? _start;
+  double _lastSeen = -100;
+  bool _fired = false;
+
+  /// After a reset the thumb must be seen *down* first, so a thumbs up
+  /// that opened this screen doesn't also confirm something on it.
+  void reset() {
+    progress = 0;
+    _start = null;
+    _lastSeen = -100;
+    _fired = true;
+  }
+
+  /// Returns true once, when the hold completes.
+  bool update(bool thumbUp, double t) {
+    if (thumbUp) {
+      _lastSeen = t;
+      _start ??= t;
+    } else if (t - _lastSeen > _gap) {
+      _start = null;
+      _fired = false;
+    }
+    progress = _start == null || _fired
+        ? 0
+        : ((t - _start!) / hold).clamp(0.0, 1.0);
+    if (thumbUp && !_fired && t - _start! >= hold) {
+      _fired = true;
+      progress = 1;
+      return true;
+    }
+    return false;
+  }
+}
+
 /// Runs ML Kit pose detection on the live camera stream and turns it into
 /// gestures. Screens listen to it (for the raise-hand progress ring) and to
 /// [triggers] (wave or raise-hand to start).
@@ -168,6 +298,57 @@ class GestureService extends ChangeNotifier {
   final _triggers = StreamController<void>.broadcast();
   Stream<void> get triggers => _triggers.stream;
   bool _raiseFired = false;
+
+  // ---- Hand mode (template screen): swipe to browse, thumbs up to pick ----
+  static const _hands = MethodChannel('booth/hands');
+  final swipeTracker = SwipeTracker();
+  final thumbTracker = ThumbTracker();
+  final thumbDownTracker = ThumbTracker();
+  int _handUsers = 0;
+  int _handTurn = 0;
+  bool get handMode => _handUsers > 0;
+
+  /// Swipe direction as the visitor sees it on screen:
+  /// -1 = hand moved towards the screen's left, +1 = towards its right.
+  final _swipes = StreamController<int>.broadcast();
+  Stream<int> get swipes => _swipes.stream;
+
+  /// Fires when a thumbs up has been held long enough.
+  final _thumbs = StreamController<void>.broadcast();
+  Stream<void> get thumbsUp => _thumbs.stream;
+
+  /// Fires when a thumbs down has been held long enough (= retake).
+  final _thumbsDown = StreamController<void>.broadcast();
+  Stream<void> get thumbsDown => _thumbsDown.stream;
+
+  /// Last MediaPipe result, for on-screen feedback ('Thumb_Up', 'Open_Palm',
+  /// 'None', '' = no hand checked, 'error').
+  String handGesture = '';
+  String? handError;
+
+  void startHandMode() {
+    _handUsers++;
+    swipeTracker.reset();
+    thumbTracker.reset();
+    thumbDownTracker.reset();
+    handGesture = '';
+  }
+
+  void stopHandMode() {
+    if (_handUsers > 0) _handUsers--;
+    if (_handUsers == 0) {
+      thumbTracker.reset();
+      thumbDownTracker.reset();
+      handGesture = '';
+    }
+  }
+
+  /// Whether the preview on screen is mirrored relative to camera frames.
+  static bool get screenMirrored {
+    final cam = CameraService.instance.current;
+    final selfie = cam != null && cam.lensDirection != CameraLensDirection.back;
+    return selfie != BoothSettings.instance.previewMirror;
+  }
 
   PoseDetector? _detector;
   final _clock = Stopwatch()..start();
@@ -196,6 +377,25 @@ class GestureService extends ChangeNotifier {
     CameraService.instance.addListener(_sync);
     BoothSettings.instance.addListener(_sync);
     _sync();
+    _warmUpHands();
+  }
+
+  /// Hand model status for the staff screen.
+  String handModel = 'not loaded';
+
+  Future<void> _warmUpHands() async {
+    if (!Platform.isAndroid) return;
+    handModel = 'loading…';
+    try {
+      final r = await _hands.invokeMapMethod<String, dynamic>('warmUp');
+      handModel = r?['error'] != null
+          ? 'error: ${r!['error']}'
+          : 'ready (${r?['ms']} ms)';
+    } catch (e) {
+      handModel = 'error: $e';
+    }
+    debugPrint('GESTURE hand model $handModel');
+    notifyListeners();
   }
 
   /// Stop analysing (e.g. while taking the full-resolution photo).
@@ -244,15 +444,40 @@ class GestureService extends ChangeNotifier {
     _lastFrameMs = now;
     _busy = true;
     try {
-      final input = _toInputImage(frame);
-      if (input == null) return;
+      final nv21 = _toNv21(frame);
+      if (nv21 == null) return;
+      final input = InputImage.fromBytes(
+        bytes: nv21.bytes,
+        metadata: InputImageMetadata(
+          size: Size(frame.width.toDouble(), frame.height.toDouble()),
+          rotation: nv21.rotation,
+          format: InputImageFormat.nv21,
+          bytesPerRow: nv21.bytesPerRow,
+        ),
+      );
       final poses = await _detector!.processImage(input);
       final rotation = input.metadata!.rotation.rawValue;
       final rotated = rotation % 180 != 0;
       final frameW = (rotated ? frame.height : frame.width).toDouble();
       final frameH = (rotated ? frame.width : frame.height).toDouble();
       final body = _mainPerson(poses, frameW);
-      final wave = tracker.update(body, now / 1000);
+      final t = now / 1000;
+      final wave = tracker.update(body, t);
+      var swipe = 0;
+      var thumb = false;
+      var thumbDown = false;
+      if (handMode) {
+        final s = swipeTracker.update(body, t);
+        // A hand held still for a thumbs up/down must not also browse.
+        final holding =
+            thumbTracker.progress > 0 || thumbDownTracker.progress > 0;
+        if (s != 0 && !holding) {
+          swipe = screenMirrored ? -s : s;
+        }
+        final g = s == 0 ? await _handGesture(frame, nv21, body) : null;
+        thumb = thumbTracker.update(g == 'Thumb_Up', t);
+        thumbDown = thumbDownTracker.update(g == 'Thumb_Down', t);
+      }
       lastBody = body;
       uprightSize = Size(frameW, frameH);
       lastPoseCount = poses.length;
@@ -268,7 +493,8 @@ class GestureService extends ChangeNotifier {
           'shoulders=${body == null ? '-' : '${(sw * 100).round()}% of width'} '
           'wrists=${body?.leftWrist != null ? 'L' : ''}${body?.rightWrist != null ? 'R' : ''} '
           'present=${tracker.personPresent} raised=${tracker.handRaised} '
-          'progress=${tracker.raiseProgress.toStringAsFixed(2)} fps=${fps.toStringAsFixed(1)}',
+          'progress=${tracker.raiseProgress.toStringAsFixed(2)} fps=${fps.toStringAsFixed(1)}'
+          '${handMode ? ' hand=$handGesture${handError == null ? '' : ' ($handError)'}' : ''}',
         );
       }
       fps = fps * 0.8 + (1000 / dt.clamp(1, 5000)) * 0.2;
@@ -279,6 +505,9 @@ class GestureService extends ChangeNotifier {
       if (_pauses == 0) {
         if (wave) _waves.add(null);
         if (wave || raiseEdge) _triggers.add(null);
+        if (swipe != 0) _swipes.add(swipe);
+        if (thumb) _thumbs.add(null);
+        if (thumbDown) _thumbsDown.add(null);
       }
     } catch (e) {
       status = 'error: $e';
@@ -309,6 +538,8 @@ class GestureService extends ChangeNotifier {
           // A waving hand is motion-blurred, so ML Kit is less sure of it.
           leftWrist: pt(p, PoseLandmarkType.leftWrist, 0.3),
           rightWrist: pt(p, PoseLandmarkType.rightWrist, 0.3),
+          leftElbow: pt(p, PoseLandmarkType.leftElbow, 0.3),
+          rightElbow: pt(p, PoseLandmarkType.rightElbow, 0.3),
           frameWidth: frameW,
         );
       }
@@ -316,7 +547,9 @@ class GestureService extends ChangeNotifier {
     return best;
   }
 
-  InputImage? _toInputImage(CameraImage frame) {
+  ({Uint8List bytes, int bytesPerRow, InputImageRotation rotation})? _toNv21(
+    CameraImage frame,
+  ) {
     final cam = CameraService.instance.current;
     if (cam == null) return null;
     // Kiosk is portrait-locked: sensor orientation plus the staff rotation fix.
@@ -325,26 +558,83 @@ class GestureService extends ChangeNotifier {
     final rotation = InputImageRotationValue.fromRawValue(degrees);
     if (rotation == null) return null;
 
-    final Uint8List bytes;
-    final int bytesPerRow;
     if (frame.planes.length == 1) {
-      bytes = frame.planes.first.bytes; // already NV21
-      bytesPerRow = frame.planes.first.bytesPerRow;
+      // already NV21
+      return (
+        bytes: frame.planes.first.bytes,
+        bytesPerRow: frame.planes.first.bytesPerRow,
+        rotation: rotation,
+      );
     } else if (frame.planes.length == 3) {
-      bytes = _yuv420ToNv21(frame);
-      bytesPerRow = frame.width;
-    } else {
+      return (
+        bytes: _yuv420ToNv21(frame),
+        bytesPerRow: frame.width,
+        rotation: rotation,
+      );
+    }
+    return null;
+  }
+
+  /// Square region (upright image coordinates) around the most likely hand,
+  /// or null if no hand is up. Alternates between both hands when both are.
+  (Offset, double)? _handCrop(BodyPoints b) {
+    final sw = b.shoulderWidth;
+    if (sw < b.frameWidth * GestureTracker.minShoulderFraction) return null;
+    final crops = <(Offset, double)>[];
+    for (final (wrist, elbow) in [
+      (b.leftWrist, b.leftElbow),
+      (b.rightWrist, b.rightElbow),
+    ]) {
+      // Hands hanging down by the hips can't be giving a thumbs up.
+      if (wrist == null || wrist.dy > b.shoulderY + 1.3 * sw) continue;
+      // The hand sits beyond the wrist, along the forearm.
+      final center = elbow != null
+          ? wrist + (wrist - elbow) * 0.45
+          : wrist - Offset(0, 0.2 * sw);
+      crops.add((center, (1.4 * sw).clamp(96.0, 2000.0)));
+    }
+    if (crops.isEmpty) return null;
+    _handTurn++;
+    return crops[_handTurn % crops.length];
+  }
+
+  /// MediaPipe gesture name for the visitor's hand ('Thumb_Up',
+  /// 'Thumb_Down', ...) when it is confident enough, else null.
+  Future<String?> _handGesture(
+    CameraImage frame,
+    ({Uint8List bytes, int bytesPerRow, InputImageRotation rotation}) nv21,
+    BodyPoints? body,
+  ) async {
+    final crop = body == null ? null : _handCrop(body);
+    if (crop == null) {
+      handGesture = '';
       return null;
     }
-    return InputImage.fromBytes(
-      bytes: bytes,
-      metadata: InputImageMetadata(
-        size: Size(frame.width.toDouble(), frame.height.toDouble()),
-        rotation: rotation,
-        format: InputImageFormat.nv21,
-        bytesPerRow: bytesPerRow,
-      ),
-    );
+    try {
+      final r = await _hands.invokeMapMethod<String, dynamic>('recognize', {
+        'bytes': nv21.bytes,
+        'width': frame.width,
+        'height': frame.height,
+        'bytesPerRow': nv21.bytesPerRow,
+        'rotation': nv21.rotation.rawValue,
+        'cx': crop.$1.dx,
+        'cy': crop.$1.dy,
+        'size': crop.$2,
+      });
+      handError = r?['error'] as String?;
+      if (handError != null) {
+        handGesture = 'error';
+        return null;
+      }
+      final score = (r?['score'] as num?)?.toDouble() ?? 0;
+      final name = (r?['gesture'] as String?) ?? 'None';
+      handGesture = score >= 0.5 ? name : 'None';
+      return score >= 0.5 ? name : null;
+    } catch (e) {
+      handError = '$e';
+      handGesture = 'error';
+      return null;
+    }
   }
 
   /// Fallback for devices that deliver 3-plane YUV_420_888 instead of NV21.

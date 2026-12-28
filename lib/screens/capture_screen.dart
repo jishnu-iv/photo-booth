@@ -9,6 +9,7 @@ import '../services/camera_service.dart';
 import '../services/gesture_service.dart';
 import '../services/segmentation_service.dart';
 import '../services/settings.dart';
+import '../ui/hand_controls.dart';
 import '../ui/hud.dart';
 import '../widgets.dart';
 import 'template_screen.dart';
@@ -38,17 +39,56 @@ class _CaptureScreenState extends State<CaptureScreen> {
   DateTime _readySince = DateTime.now();
   bool _gesturesPaused = false;
 
+  /// Hand mode (👍 continue / 👎 retake) while reviewing the photo.
+  bool _reviewHands = false;
+  StreamSubscription<void>? _upSub, _downSub;
+
   @override
   void initState() {
     super.initState();
     CameraService.instance.init();
     GestureService.instance.addListener(_onGesture);
+    _upSub = GestureService.instance.thumbsUp.listen((_) {
+      if (_reviewActive) _continue();
+    });
+    _downSub = GestureService.instance.thumbsDown.listen((_) {
+      if (_reviewActive) _retake();
+    });
+  }
+
+  bool get _reviewActive =>
+      _reviewHands &&
+      mounted &&
+      _stage == _Stage.review &&
+      (ModalRoute.of(context)?.isCurrent ?? false);
+
+  void _reviewHandsOn() {
+    if (_reviewHands || !GestureService.instance.enabled) return;
+    _reviewHands = true;
+    _resumeGestures();
+    GestureService.instance.startHandMode();
+  }
+
+  /// [pause] keeps frame analysis stopped afterwards (e.g. the template
+  /// screen takes over and turns it back on itself).
+  void _reviewHandsOff({bool pause = false}) {
+    if (_reviewHands) {
+      _reviewHands = false;
+      GestureService.instance.stopHandMode();
+    }
+    if (pause && !_gesturesPaused) {
+      _gesturesPaused = true;
+      GestureService.instance.pause();
+    }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
     GestureService.instance.removeListener(_onGesture);
+    _upSub?.cancel();
+    _downSub?.cancel();
+    _reviewHandsOff();
     _resumeGestures();
     super.dispose();
   }
@@ -122,6 +162,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
         _stage = _Stage.review;
         _flash = false;
       });
+      _reviewHandsOn();
     } catch (e) {
       if (!mounted) return;
       _backToReady();
@@ -134,6 +175,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
   }
 
   void _retake() {
+    _reviewHandsOff();
     _cutout?.then((img) => img?.dispose());
     _cutout = null;
     _backToReady();
@@ -144,8 +186,9 @@ class _CaptureScreenState extends State<CaptureScreen> {
     });
   }
 
-  void _continue() {
-    Navigator.of(context).push(
+  Future<void> _continue() async {
+    _reviewHandsOff(pause: true);
+    final result = await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => TemplateScreen(
           photo: _photo!,
@@ -154,6 +197,12 @@ class _CaptureScreenState extends State<CaptureScreen> {
         ),
       ),
     );
+    if (!mounted || _stage != _Stage.review) return;
+    if (result == kRetake) {
+      _retake(); // 👎 on the style screen
+    } else {
+      _reviewHandsOn();
+    }
   }
 
   @override
@@ -289,6 +338,19 @@ class _CaptureScreenState extends State<CaptureScreen> {
                           : null,
                     ),
                   ),
+                if (_stage == _Stage.review &&
+                    GestureService.instance.enabled) ...[
+                  const HandHoldRing(),
+                  const SizedBox(height: 16),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 40),
+                    child: HandHint(
+                      actions: '👍 CHOOSE STYLE · 👎 RETAKE',
+                      upLabel: 'CONTINUE',
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                ],
                 if (_stage == _Stage.review)
                   Wrap(
                     spacing: 24,

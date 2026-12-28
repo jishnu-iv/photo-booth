@@ -252,6 +252,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       'Status: ${g.status} · ${g.fps.toStringAsFixed(1)} fps\n'
                       'Person in front: ${t.personPresent ? 'YES' : 'no'} · '
                       'Hand raised: ${t.handRaised ? 'YES (${(t.raiseProgress * 100).round()}%)' : 'no'}\n'
+                      'Thumbs-up model: ${g.handModel}\n'
                       'Test: stand ~1–2 m away, raise a hand above your shoulder. '
                       'If "Hand raised" never shows YES, fix the test-shot rotation above.',
                     ),
