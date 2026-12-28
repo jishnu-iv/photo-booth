@@ -21,6 +21,7 @@ void main() {
   late HttpServer claude;
   late HttpServer cloudflare;
   final cfRequests = <Map<String, String>>[];
+  var cfFailFirst = false;
   late Directory tmp;
   final geminiRequests = <Map<String, dynamic>>[];
   final openaiRequests = <Map<String, String>>[];
@@ -204,6 +205,11 @@ void main() {
       fields['auth'] = req.headers.value('authorization') ?? '';
       cfRequests.add(fields);
       final res = req.response..headers.contentType = ContentType.json;
+      if (cfFailFirst && cfRequests.length == 1) {
+        res.statusCode = 400; // Cloudflare's occasional bare 400
+        await res.close();
+        return;
+      }
       res.write(
         jsonEncode({
           'result': {'image': jpegB64(255, 0, 255)},
@@ -267,6 +273,7 @@ void main() {
     openaiRequests.clear();
     claudeRequests.clear();
     cfRequests.clear();
+    cfFailFirst = false;
     geminiMode = 'ok';
     openaiMode = 'stream';
     claudeVerdicts = [];
@@ -445,6 +452,17 @@ void main() {
     expect(req['prompt'], contains('STYLE: Animated Feature'));
     final ai = img.decodeJpg(File('${tmp.path}/cf1_ai.jpg').readAsBytesSync())!;
     expect(ai.getPixel(10, 10).g, lessThan(60), reason: 'magenta mock image');
+  });
+
+  testWidgets('a bare Cloudflare 400 is retried once', (tester) async {
+    BoothSettings.instance
+      ..aiProvider = 'cloudflare'
+      ..cfAccountId = 'acc123'
+      ..cfToken = 'cf-test';
+    cfFailFirst = true;
+    final job = await runJob(tester, 'cf3');
+    expect(job.status, AiStatus.done, reason: job.error);
+    expect(cfRequests.length, 2);
   });
 
   testWidgets('Gemini free tier falls back to Cloudflare', (tester) async {

@@ -408,14 +408,24 @@ class _StyleCard extends StatelessWidget {
               // Photoreal / stylised tag
               Positioned(
                 top: 10,
-                left: 12,
-                child: Text(
-                  style.photoreal ? 'PHOTOREAL' : 'STYLISED',
-                  style: Hud.label(
-                    13,
-                    color: Colors.white.withValues(alpha: 0.7),
-                    weight: FontWeight.w700,
-                    spacing: 2.5,
+                left: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    style.photoreal ? 'PHOTOREAL' : 'STYLISED',
+                    style: Hud.label(
+                      12,
+                      color: Colors.white.withValues(alpha: 0.9),
+                      weight: FontWeight.w700,
+                      spacing: 2,
+                    ),
                   ),
                 ),
               ),

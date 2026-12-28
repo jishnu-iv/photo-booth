@@ -50,8 +50,7 @@ class BoothSettings extends ChangeNotifier {
   String keyFor(String provider) => switch (provider) {
     'gemini' => geminiKey.trim(),
     'openai' => openAiKey.trim(),
-    'cloudflare' =>
-      cfAccountId.trim().isEmpty ? '' : cfToken.trim(),
+    'cloudflare' => cfAccountId.trim().isEmpty ? '' : cfToken.trim(),
     _ => '',
   };
 

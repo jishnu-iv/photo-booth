@@ -24,6 +24,7 @@ class StyleRefs extends ChangeNotifier {
   static const _exts = ['.jpg', '.jpeg', '.png', '.webp'];
 
   final _assets = <String, String>{}; // id -> asset key
+  final _previews = <String, String>{}; // id -> sample image (display only)
   final _files = <String, File>{}; // id -> file on device
   final _custom = <AiStyle>[];
   final _cache = <String, Uint8List>{};
@@ -41,9 +42,12 @@ class StyleRefs extends ChangeNotifier {
     try {
       final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
       for (final key in manifest.listAssets()) {
-        if (!key.startsWith('assets/styles/')) continue;
         final id = _idOf(key.split('/').last);
-        if (id != null) _assets[id] = key;
+        if (id == null) continue;
+        if (key.startsWith('assets/styles/')) _assets[id] = key;
+        // Sample results shown on the style cards. Never sent to the AI, so
+        // the sample person's face can't leak into a guest's picture.
+        if (key.startsWith('assets/previews/')) _previews[id] = key;
       }
     } catch (_) {}
     try {
@@ -148,14 +152,19 @@ class StyleRefs extends ChangeNotifier {
     return bytes;
   }
 
-  /// Thumbnail for the style card, or null to show the generated artwork.
-  ImageProvider? imageFor(AiStyle style, {int width = 360}) {
+  /// Card picture: the template reference if there is one, otherwise the
+  /// bundled sample result, otherwise null (generated artwork is shown).
+  ImageProvider? imageFor(AiStyle style, {int width = 480}) {
     final file = _files[style.id];
+    final asset = _assets[style.id] ?? _previews[style.id];
     final ImageProvider? base = file != null
         ? FileImage(file)
-        : _assets[style.id] != null
-        ? AssetImage(_assets[style.id]!)
+        : asset != null
+        ? AssetImage(asset)
         : null;
     return base == null ? null : ResizeImage(base, width: width);
   }
+
+  /// Whether the style has a sample picture for its card.
+  bool hasPreview(String id) => _previews.containsKey(id);
 }

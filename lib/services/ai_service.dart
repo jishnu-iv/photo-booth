@@ -424,7 +424,11 @@ class AiService {
         if (text.toLowerCase().contains('neuron')) {
           throw 'Cloudflare free daily limit reached (resets 00:00 UTC). $msg';
         }
-        if (res.statusCode == 429 || res.statusCode >= 500) {
+        // Cloudflare occasionally answers a valid request with a bare 400;
+        // the same request succeeds on retry.
+        if (res.statusCode == 400 ||
+            res.statusCode == 429 ||
+            res.statusCode >= 500) {
           throw _RetryableError(msg);
         }
         throw msg;

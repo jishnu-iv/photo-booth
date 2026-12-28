@@ -5,6 +5,10 @@ import '../services/settings.dart';
 /// Groups shown as tabs on the style picker.
 enum StyleCategory {
   special('Event Specials', Icons.star_rounded),
+  trending('Trending', Icons.trending_up),
+  fashion('Fashion', Icons.checkroom_outlined),
+  characters('Characters', Icons.person_pin_outlined),
+  portraits('Portraits', Icons.portrait_outlined),
   cinematic('Cinematic', Icons.movie_filter_outlined),
   future('Future Tech', Icons.memory),
   legends('Legends', Icons.shield_outlined),
@@ -48,6 +52,314 @@ class AiStyle {
 }
 
 const kAiStyles = <AiStyle>[
+  // --------------------------------------------------------------- Trending
+  AiStyle(
+    id: 'desk_figurine',
+    name: 'Desk Figurine',
+    category: StyleCategory.trending,
+    icon: Icons.view_in_ar_outlined,
+    colors: [Color(0xFF0F172A), Color(0xFF38BDF8)],
+    tagline: 'The viral collectible',
+    look:
+        'a highly detailed 1/7 scale collectible figurine of the person standing on a round clear '
+        'acrylic base on a modern computer desk; behind it a premium collector box with the '
+        'figure\'s artwork (no words), and a monitor showing the 3D modelling of the figure; soft '
+        'natural indoor light, realistic product photography',
+  ),
+  AiStyle(
+    id: 'retro_bollywood',
+    name: 'Retro Bollywood',
+    category: StyleCategory.trending,
+    icon: Icons.local_movies_outlined,
+    colors: [Color(0xFF7F1D1D), Color(0xFFF59E0B)],
+    tagline: '90s film-star portrait',
+    photoreal: true,
+    look:
+        'a 1990s retro Bollywood film-star portrait: women in a flowing chiffon saree with the '
+        'pallu blowing in the wind, men in a classic double-breasted suit or embroidered kurta, '
+        'warm golden-hour light, soft grainy film texture, dreamy vintage colours and a romantic '
+        'old-cinema backdrop',
+  ),
+  AiStyle(
+    id: 'y2k_flash',
+    name: 'Y2K Flash',
+    category: StyleCategory.trending,
+    icon: Icons.flash_on_outlined,
+    colors: [Color(0xFF581C87), Color(0xFFF0ABFC)],
+    tagline: 'Digicam party vibe',
+    photoreal: true,
+    look:
+        'an early-2000s digital camera party photo: harsh direct on-camera flash, slightly '
+        'overexposed look, Y2K fashion with a glossy satin or metallic jacket over a high-neck '
+        'top, tinted sunglasses on the head and chunky silver accessories, a night-out backdrop '
+        'with soft bokeh lights',
+  ),
+  AiStyle(
+    id: 'film_35mm',
+    name: '35mm Film',
+    category: StyleCategory.trending,
+    icon: Icons.camera_roll_outlined,
+    colors: [Color(0xFF3F2A14), Color(0xFFD6A35C)],
+    tagline: 'Analog aesthetic',
+    photoreal: true,
+    look:
+        'an analog 35mm film portrait: warm Kodak-style colour grading, natural film grain, soft '
+        'halation around highlights, candid relaxed expression, casual stylish outfit, a sunlit '
+        'city street at golden hour',
+  ),
+  AiStyle(
+    id: 'pro_headshot',
+    name: 'Pro Headshot',
+    category: StyleCategory.trending,
+    icon: Icons.badge_outlined,
+    colors: [Color(0xFF1E293B), Color(0xFF64748B)],
+    tagline: 'Profile-picture ready',
+    photoreal: true,
+    look:
+        'a polished professional corporate headshot: a well-tailored modern blazer, confident '
+        'friendly expression, soft three-point studio lighting, a clean softly blurred modern office '
+        'background, crisp high-end retouching that still looks natural',
+  ),
+  AiStyle(
+    id: 'action_figure_box',
+    name: 'Action Figure Box',
+    category: StyleCategory.trending,
+    icon: Icons.inventory_2_outlined,
+    colors: [Color(0xFF0C4A6E), Color(0xFFF97316)],
+    tagline: 'Collector\'s edition',
+    look:
+        'a premium collector\'s-edition action figure of the person sealed in a clear blister pack '
+        'on a stylish card backing, with mini tech accessories (laptop, headphones, coffee cup, '
+        'drone) in their own slots; glossy toy plastic, studio product lighting; the packaging has '
+        'no words or logos',
+  ),
+
+  // ---------------------------------------------------------------- Fashion
+  AiStyle(
+    id: 'runway',
+    name: 'Runway Couture',
+    category: StyleCategory.fashion,
+    icon: Icons.checkroom_outlined,
+    colors: [Color(0xFF111111), Color(0xFFE5E5E5)],
+    tagline: 'Fashion-week moment',
+    photoreal: true,
+    look:
+        'a high-fashion model walking a luxury fashion-week runway: an avant-garde couture outfit '
+        'with sculptural tailoring, dramatic runway spotlights, photographers\' flashes and a '
+        'blurred audience on both sides',
+  ),
+  AiStyle(
+    id: 'magazine_cover',
+    name: 'Magazine Cover',
+    category: StyleCategory.fashion,
+    icon: Icons.auto_stories_outlined,
+    colors: [Color(0xFF9F1239), Color(0xFFFDA4AF)],
+    tagline: 'Cover-star shoot',
+    photoreal: true,
+    look:
+        'the cover star of a glossy high-fashion magazine photoshoot (without any text): striking '
+        'designer outfit, bold editorial pose, flawless beauty lighting with a clean seamless '
+        'colour backdrop',
+  ),
+  AiStyle(
+    id: 'old_money',
+    name: 'Old Money',
+    category: StyleCategory.fashion,
+    icon: Icons.sailing_outlined,
+    colors: [Color(0xFF14532D), Color(0xFFD9C8A9)],
+    tagline: 'Quiet luxury',
+    photoreal: true,
+    look:
+        'old-money quiet-luxury style: refined cream and navy tailoring, a cashmere knit over the '
+        'shoulders, elegant minimal accessories, on the terrace of a Mediterranean yacht club with '
+        'a sailboat harbour behind, soft sunny light',
+  ),
+  AiStyle(
+    id: 'streetwear',
+    name: 'Streetwear Editorial',
+    category: StyleCategory.fashion,
+    icon: Icons.style_outlined,
+    colors: [Color(0xFF1F2937), Color(0xFFA3E635)],
+    tagline: 'Hype drop',
+    photoreal: true,
+    look:
+        'a streetwear fashion editorial: an oversized designer jacket, cargo pants and statement '
+        'sneakers (no brand logos), a confident pose in a gritty urban underpass with neon accents '
+        'and a low-angle wide shot',
+  ),
+  AiStyle(
+    id: 'red_carpet',
+    name: 'Red Carpet Glam',
+    category: StyleCategory.fashion,
+    icon: Icons.stars_outlined,
+    colors: [Color(0xFF7F1D1D), Color(0xFFFACC15)],
+    tagline: 'Premiere night',
+    photoreal: true,
+    look:
+        'a VIP guest at a glamorous movie premiere night, shown from the chest up: an elegant '
+        'long-sleeved designer evening outfit or a sharp velvet tuxedo, classy and modest, '
+        'photographers\' camera flashes, a red carpet with golden stanchions and a warm golden '
+        'premiere backdrop (no readable text)',
+  ),
+
+  AiStyle(
+    id: 'kpop_pastel',
+    name: 'K-Pop Pastel Studio',
+    category: StyleCategory.fashion,
+    icon: Icons.favorite_border,
+    colors: [Color(0xFF6D28D9), Color(0xFFFBCFE8)],
+    tagline: 'Idol photo card',
+    photoreal: true,
+    look:
+        'a K-pop idol studio portrait: soft lavender knit cardigan layered over crisp white '
+        'collared shirt, clean smooth pastel blush-pink studio backdrop, bright diffused ring-light '
+        'illumination with crisp eye catchlights, playful modern portrait aesthetic',
+  ),
+  AiStyle(
+    id: 'festive_glam',
+    name: 'Festive Fairy-Light Glam',
+    category: StyleCategory.fashion,
+    icon: Icons.celebration_outlined,
+    colors: [Color(0xFF713F12), Color(0xFFFDE68A)],
+    tagline: 'Celebration ready',
+    photoreal: true,
+    look:
+        'a festive glam portrait: shimmering champagne-gold embroidered festive evening attire with '
+        'delicate gold earrings, softly blurred golden fairy-light curtain and red-carpet bokeh '
+        'background, flattering warm flash fill light, balanced headroom',
+  ),
+
+  // ------------------------------------------------------------- Characters
+  AiStyle(
+    id: 'superhero',
+    name: 'Superhero',
+    category: StyleCategory.characters,
+    icon: Icons.flight_takeoff,
+    colors: [Color(0xFF1E3A8A), Color(0xFFDC2626)],
+    tagline: 'Your own hero',
+    photoreal: true,
+    look:
+        'an original superhero in a sleek high-tech suit with a unique emblem of their own (not '
+        'any existing hero), a flowing cape, standing heroically on a skyscraper rooftop above a '
+        'city at dusk, cinematic movie-poster lighting',
+  ),
+  AiStyle(
+    id: 'sorcerer',
+    name: 'Sorcerer',
+    category: StyleCategory.characters,
+    icon: Icons.auto_fix_high_outlined,
+    colors: [Color(0xFF2E1065), Color(0xFF22D3EE)],
+    tagline: 'Master of the arcane',
+    photoreal: true,
+    look:
+        'a powerful sorcerer in an ornate dark robe with glowing runes, conjuring swirling magical '
+        'energy between the hands, inside an ancient candle-lit library with floating books',
+  ),
+  AiStyle(
+    id: 'elf_ranger',
+    name: 'Elf Ranger',
+    category: StyleCategory.characters,
+    icon: Icons.forest_outlined,
+    colors: [Color(0xFF14532D), Color(0xFF86EFAC)],
+    tagline: 'Guardian of the woods',
+    photoreal: true,
+    look:
+        'an elegant elf ranger with subtly pointed ears, a hooded green cloak and finely crafted '
+        'leather armour, a longbow over the shoulder, in an enchanted misty forest with sun rays',
+  ),
+  AiStyle(
+    id: 'vampire_noble',
+    name: 'Vampire Noble',
+    category: StyleCategory.characters,
+    icon: Icons.nights_stay_outlined,
+    colors: [Color(0xFF1A0505), Color(0xFFB91C1C)],
+    tagline: 'Gothic elegance',
+    photoreal: true,
+    look:
+        'an aristocratic vampire noble (elegant, not scary): a rich Victorian velvet coat with a '
+        'high collar, pale moonlit glow, a gothic castle hall with candelabras and stained glass',
+  ),
+  AiStyle(
+    id: 'bounty_hunter',
+    name: 'Space Bounty Hunter',
+    category: StyleCategory.characters,
+    icon: Icons.gps_fixed,
+    colors: [Color(0xFF292524), Color(0xFFEA580C)],
+    tagline: 'Outlaw of the galaxy',
+    photoreal: true,
+    look:
+        'a rugged space bounty hunter in weathered original armour and a long dust coat, helmet '
+        'held at the side so the face is fully visible, on a dusty frontier spaceport with ships '
+        'landing in the haze',
+  ),
+
+  // -------------------------------------------------------------- Portraits
+  AiStyle(
+    id: 'corner_office',
+    name: 'Corner Office Executive',
+    category: StyleCategory.portraits,
+    icon: Icons.business_center_outlined,
+    colors: [Color(0xFF0F2744), Color(0xFF7DD3FC)],
+    tagline: 'Leadership portrait',
+    photoreal: true,
+    look:
+        'a corner-office executive portrait: tailored dark navy blazer over crisp open-collar white '
+        'shirt, modern sunlit glass high-rise office overlooking softly blurred city skyline, clean '
+        'natural front window light, sharp corporate editorial detail',
+  ),
+  AiStyle(
+    id: 'executive_lounge',
+    name: 'Executive Lounge Founder',
+    category: StyleCategory.portraits,
+    icon: Icons.weekend_outlined,
+    colors: [Color(0xFF3B2412), Color(0xFFD4A373)],
+    tagline: 'Founder energy',
+    photoreal: true,
+    look:
+        'a startup founder portrait: smart-casual camel wool blazer over fine black knit crew-neck, '
+        'luxury minimalist walnut-wood and leather lounge with warm amber pendant lights in soft '
+        'bokeh, refined studio key light, authentic skin texture',
+  ),
+  AiStyle(
+    id: 'keynote_stage',
+    name: 'Keynote Stage Leader',
+    category: StyleCategory.portraits,
+    icon: Icons.mic_external_on_outlined,
+    colors: [Color(0xFF1C1917), Color(0xFFD4AF37)],
+    tagline: 'Own the stage',
+    photoreal: true,
+    look:
+        'a keynote speaker portrait: sleek charcoal tailored suit and white shirt on a modern dark '
+        'conference keynote stage, softly blurred warm gold and slate geometric stage lights '
+        'behind, crisp front lighting with subtle golden shoulder rim light',
+  ),
+  AiStyle(
+    id: 'classic_monochrome',
+    name: 'Classic Monochrome Studio',
+    category: StyleCategory.portraits,
+    icon: Icons.filter_b_and_w_outlined,
+    colors: [Color(0xFF0A0A0A), Color(0xFFA3A3A3)],
+    tagline: 'Timeless black & white',
+    photoreal: true,
+    look:
+        'a timeless black-and-white fine-art studio portrait: tailored dark wool suit and white '
+        'shirt, textured dark charcoal mottled canvas backdrop, soft directional Rembrandt '
+        'lighting, subtle monochrome film grain',
+  ),
+  AiStyle(
+    id: 'golden_balcony',
+    name: 'Golden-Hour Balcony',
+    category: StyleCategory.portraits,
+    icon: Icons.wb_twilight_outlined,
+    colors: [Color(0xFF7C2D12), Color(0xFFFBCFE8)],
+    tagline: 'Sunset glow',
+    photoreal: true,
+    look:
+        'a golden-hour lifestyle portrait: chic cream linen blazer over pastel sage top, sunlit '
+        'garden rooftop balcony framed with pink bougainvillea blossoms and warm sunset bokeh, '
+        'glowing golden-hour lighting, soft 35mm analog film warmth',
+  ),
+
   // -------------------------------------------------------------- Cinematic
   AiStyle(
     id: 'scifi_blockbuster',
@@ -313,6 +625,18 @@ const kAiStyles = <AiStyle>[
     look:
         'a frame from a beautifully hand-painted anime feature film: delicate line art, a '
         'luminous cinematic sky with towering clouds, soft lens glow and an emotional atmosphere',
+  ),
+  AiStyle(
+    id: 'anime_sunset',
+    name: 'Dreamy Anime Sunset',
+    category: StyleCategory.animated,
+    icon: Icons.filter_drama_outlined,
+    colors: [Color(0xFFBE185D), Color(0xFFFED7AA)],
+    tagline: 'Pastel daydream',
+    look:
+        'an original hand-painted anime-inspired digital illustration: cozy pastel peach sweater, '
+        'drifting pink blossom petals against glowing golden-pink sunset clouds, luminous soft '
+        'shading, keeping the person\'s recognizable face shape, eyes, smile and hairstyle',
   ),
   AiStyle(
     id: 'graphic_novel',
