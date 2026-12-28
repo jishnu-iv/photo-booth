@@ -8,163 +8,32 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
 
+import '../styles/ai_styles.dart';
+import '../styles/style_refs.dart';
 import 'claude_qc_service.dart';
 import 'settings.dart';
 import 'share_server.dart';
 
-// ---------------------------------------------------------------------------
-// AI scene templates
-// ---------------------------------------------------------------------------
-
-/// An AI template: the person stays original, only the background and the
-/// colour grading change.
-class AiScene {
-  const AiScene({
-    required this.id,
-    required this.name,
-    required this.icon,
-    required this.colors,
-    required this.scene,
-    required this.grade,
-    required this.tint,
-    this.tintStrength = 0.12,
-  });
-  final String id;
-  final String name;
-  final IconData icon;
-  final List<Color> colors;
-
-  /// New background ({event} / {hashtag} are replaced).
-  final String scene;
-
-  /// Colour grading / lighting for the whole picture.
-  final String grade;
-
-  /// Local colour grade applied to the original person when identity lock
-  /// pastes them back, so they match the scene's colours.
-  final Color tint;
-  final double tintStrength;
-}
-
-const kAiScenes = <AiScene>[
-  AiScene(
-    id: 'spacestation',
-    name: 'Space Station',
-    icon: Icons.public,
-    colors: [Color(0xFF1E3A8A), Color(0xFF0EA5E9)],
-    scene:
-        'inside a futuristic space station, standing in front of a huge panoramic window '
-        'showing planet Earth from orbit with a thin blue atmosphere and stars',
-    grade:
-        'cool blue rim light from the window, soft white key light on the face, crisp contrast',
-    tint: Color(0xFF7DD3FC),
-  ),
-  AiScene(
-    id: 'mars',
-    name: 'Mars Colony',
-    icon: Icons.landscape,
-    colors: [Color(0xFF9A3412), Color(0xFFF59E0B)],
-    scene:
-        'on the surface of Mars at a modern research colony, red dunes and domed habitats in '
-        'the distance under a dusty orange sky',
-    grade:
-        'warm orange and amber tones, golden sunlight from one side, slight dusty haze',
-    tint: Color(0xFFFDBA74),
-  ),
-  AiScene(
-    id: 'neoncity',
-    name: 'Neon City',
-    icon: Icons.location_city,
-    colors: [Color(0xFFFF2BD6), Color(0xFF22D3EE)],
-    scene:
-        'on a rainy futuristic city street at night with glowing pink and cyan neon signs, '
-        'reflections on wet pavement and bokeh lights behind',
-    grade:
-        'cinematic night look, magenta and cyan colour accents on the edges of the people',
-    tint: Color(0xFFF0ABFC),
-  ),
-  AiScene(
-    id: 'keynote',
-    name: 'Keynote Stage',
-    icon: Icons.mic_external_on,
-    colors: [Color(0xFF7C3AED), Color(0xFF2563EB)],
-    scene:
-        'on stage at a large technology conference keynote, a giant LED screen behind showing '
-        'the words "{event}" in clean bold letters, an audience silhouette and stage lights',
-    grade:
-        'professional stage lighting, spotlight on the people, purple and blue stage glow',
-    tint: Color(0xFFC4B5FD),
-  ),
-  AiScene(
-    id: 'techlab',
-    name: 'Future Lab',
-    icon: Icons.biotech,
-    colors: [Color(0xFF0F766E), Color(0xFF22D3EE)],
-    scene:
-        'in a bright futuristic technology lab with holographic screens, robot arms and glowing '
-        'data visualisations floating in the air',
-    grade:
-        'clean high-key light with teal and cyan highlights, modern sci-fi look',
-    tint: Color(0xFF99F6E4),
-  ),
-  AiScene(
-    id: 'rooftop',
-    name: 'Golden Hour',
-    icon: Icons.wb_twilight,
-    colors: [Color(0xFFEA580C), Color(0xFFFBBF24)],
-    scene:
-        'on a modern rooftop terrace overlooking a city skyline with glass skyscrapers at sunset',
-    grade:
-        'warm golden-hour sunlight, soft glow, gentle lens flare, rich warm colours',
-    tint: Color(0xFFFCD34D),
-  ),
-];
-
-/// The booth's editing rules, sent with every request.
-String buildEditPrompt(AiScene scene, BoothSettings s) =>
-    '''
-Edit this photo for a photo booth at a technology event.
-
-TASK
-- Replace ONLY the background with: ${scene.scene}.
-- Colour grading for the whole image: ${scene.grade}.
-
-STRICT RULES - THE PEOPLE MUST STAY ORIGINAL
-- Keep every person exactly as they are in the photo: same face and identity, facial features,
-  skin tone, expression, hairstyle, facial hair, glasses, clothing, body shape, pose, hands,
-  size and position in the frame.
-- Do not beautify, stylise, cartoonise, age, slim or otherwise alter anyone.
-- Keep the people photorealistic. Do not add or remove people.
-- Do not add props, accessories, logos or text other than what the background description asks for.
-- Only adjust light and colour on the people subtly so they blend naturally into the new
-  background; keep clean, natural edges, including hair.
-- The final image must look like a real, professional photograph.'''
-        .replaceAll('{event}', s.eventName)
-        .replaceAll('{hashtag}', s.hashtag);
-
-// ---------------------------------------------------------------------------
-// Jobs
-// ---------------------------------------------------------------------------
-
 enum AiStatus { queued, uploading, generating, checking, done, failed }
 
-/// One AI generation. Lives in [AiService] independently of any screen, so the
-/// visitor can leave and the result still lands on their QR page.
+/// One AI transformation. Lives in [AiService] independently of any screen,
+/// so the visitor can leave and the result still lands on their QR page.
 class AiJob extends ChangeNotifier {
-  AiJob(this.id, this.scene, this.photo, this.cutout);
+  AiJob(this.id, this.style, this.photo);
   final String id;
-  final AiScene scene;
+  final AiStyle style;
   final File photo;
-
-  /// Person mask from on-device segmentation (null if it failed).
-  final ui.Image? cutout;
   final DateTime started = DateTime.now();
 
   AiStatus status = AiStatus.queued;
-  ui.Image? preview; // latest partial or final image
+  ui.Image? preview; // latest partial or final image (unframed)
+  ui.Image? framed; // final image with the event frame
   String? error;
   int partials = 0;
   int attempts = 0;
+
+  /// Which provider produced the result ('gemini' / 'openai').
+  String? provider;
 
   /// Last quality-check outcome, for the staff log / UI.
   QcVerdict? qc;
@@ -176,23 +45,35 @@ class AiJob extends ChangeNotifier {
   }
 
   Future<void> _setPreview(Uint8List bytes) async {
-    final codec = await ui.instantiateImageCodec(bytes);
-    final frame = await codec.getNextFrame();
-    codec.dispose();
     final old = preview;
-    preview = frame.image;
+    preview = await _decode(bytes);
     notifyListeners();
     old?.dispose();
   }
+}
+
+Future<ui.Image> _decode(Uint8List bytes) async {
+  final codec = await ui.instantiateImageCodec(bytes);
+  final frame = await codec.getNextFrame();
+  codec.dispose();
+  return frame.image;
 }
 
 class AiService {
   AiService._();
   static final AiService instance = AiService._();
 
-  /// Overridable for tests (mock server).
+  /// Overridable for tests (mock servers).
   @visibleForTesting
   static String baseUrl = 'https://api.openai.com/v1';
+  @visibleForTesting
+  static String cloudflareBaseUrl = 'https://api.cloudflare.com/client/v4';
+  @visibleForTesting
+  static String geminiBaseUrl =
+      'https://generativelanguage.googleapis.com/v1beta';
+
+  /// Gemini Interactions API revision the request format was written for.
+  static const geminiApiRevision = '2026-05-20';
 
   static const _maxConcurrent = 3;
   static const _timeout = Duration(seconds: 180);
@@ -203,11 +84,11 @@ class AiService {
 
   AiJob? job(String id) => _jobs[id];
 
-  AiJob start(String id, File photo, AiScene scene, {ui.Image? cutout}) {
-    final job = AiJob(id, scene, photo, cutout);
+  AiJob start(String id, File photo, AiStyle style) {
+    final job = AiJob(id, style, photo);
     _jobs[id] = job;
     // Marker file so the phone page knows the image is on its way.
-    ShareServer.instance.aiPendingFile(id).writeAsStringSync(scene.name);
+    ShareServer.instance.aiPendingFile(id).writeAsStringSync(style.name);
     _queue.add(job);
     _pump();
     return job;
@@ -233,7 +114,8 @@ class AiService {
       for (final j in old) {
         _jobs.remove(j.id);
         j.preview?.dispose();
-        j.preview = null;
+        j.framed?.dispose();
+        j.preview = j.framed = null;
       }
     }
   }
@@ -243,64 +125,41 @@ class AiService {
     final s = BoothSettings.instance;
     try {
       job._set(AiStatus.uploading);
-
-      // Person alpha from the on-device cut-out -> mask for OpenAI.
-      Uint8List? maskRgba;
-      var maskW = 0, maskH = 0;
-      if (job.cutout != null) {
-        final data = await job.cutout!.toByteData(
-          format: ui.ImageByteFormat.rawRgba,
-        );
-        if (data != null) {
-          maskRgba = data.buffer.asUint8List();
-          maskW = job.cutout!.width;
-          maskH = job.cutout!.height;
-        }
-      }
-      final prep = await compute(
+      final providers = s.providerOrder;
+      if (providers.isEmpty) throw 'AI is not set up (no API key)';
+      final photo = await job.photo.readAsBytes();
+      // Template reference image ("image 2"), downscaled, if the style has one.
+      final refRaw = await StyleRefs.instance.bytesFor(job.style);
+      final ref = refRaw == null ? null : await compute(_prepareRef, refRaw);
+      final uploads = <String, Uint8List>{};
+      Future<Uint8List> upload(String p) async => uploads[p] ??= await compute(
         _prepareUpload,
-        _PrepJob(
-          await job.photo.readAsBytes(),
-          s.photoTurns,
-          s.photoMirror,
-          maskRgba,
-          maskW,
-          maskH,
-        ),
+        _PrepJob(photo, s.photoTurns, s.photoMirror, _aspect(p)),
       );
 
       final useQc = s.qcEnabled;
       final maxRounds = useQc ? 2 : 1;
-      Uint8List? finalJpeg;
+      Uint8List? result;
       for (var round = 0; round < maxRounds; round++) {
         job.attempts = round + 1;
         if (round > 0) job._set(AiStatus.generating);
-        final aiJpeg = await _requestWithRetry(job, prep, s);
-
-        // Identity lock: paste the original person back over the AI result.
-        final out = (s.aiIdentityLock && prep.maskPng != null)
-            ? await compute(
-                _composite,
-                _CompositeJob(
-                  aiJpeg,
-                  prep.photoJpeg,
-                  prep.maskPng!,
-                  job.scene.tint.toARGB32(),
-                  job.scene.tintStrength,
-                ),
-              )
-            : aiJpeg;
-        finalJpeg = out;
-        await job._setPreview(out);
+        result = await _generate(job, providers, upload, ref, s);
+        await job._setPreview(result);
 
         if (!useQc) break;
         job._set(AiStatus.checking);
-        final small = await compute(_smallJpegs, [prep.photoJpeg, out]);
+        final small = await compute(_smallJpegs, [
+          await upload(job.provider!),
+          result,
+          ?ref,
+        ]);
         final verdict = await ClaudeQcService.instance.verify(
           originalJpeg: small[0],
           resultJpeg: small[1],
-          templateName: job.scene.name,
-          sceneDescription: job.scene.scene.replaceAll('{event}', s.eventName),
+          referenceJpeg: ref == null ? null : small[2],
+          styleName: job.style.name,
+          look: job.style.look,
+          photoreal: job.style.photoreal,
         );
         job.qc = verdict;
         debugPrint('AI job ${job.id} round ${round + 1}: $verdict');
@@ -309,13 +168,12 @@ class AiService {
         // anyway (the booth must always give the visitor a picture).
       }
 
-      final branded = await _brand(job.preview!, s);
-      await server.framedFile(job.id).writeAsBytes(branded);
-      if (finalJpeg != null) {
-        await File(
-          '${server.photosDir.path}/${job.id}_ai.jpg',
-        ).writeAsBytes(finalJpeg);
-      }
+      final framed = await _brand(job.preview!, job.style, s);
+      await server.framedFile(job.id).writeAsBytes(framed);
+      await File(
+        '${server.photosDir.path}/${job.id}_ai.jpg',
+      ).writeAsBytes(result!);
+      job.framed = await _decode(framed);
       job._set(AiStatus.done);
     } catch (e) {
       final msg = e is _RetryableError ? e.message : e.toString();
@@ -328,33 +186,279 @@ class AiService {
     }
   }
 
-  /// One generation with one automatic retry on network/server errors.
-  Future<Uint8List> _requestWithRetry(
+  static double _aspect(String provider) =>
+      provider == 'openai' ? 2 / 3 : 3 / 4;
+
+  /// Tries each provider in order (each with one automatic retry on
+  /// network/server errors); the first image wins.
+  Future<Uint8List> _generate(
     AiJob job,
-    _PrepResult prep,
+    List<String> providers,
+    Future<Uint8List> Function(String provider) upload,
+    Uint8List? ref,
     BoothSettings s,
   ) async {
-    Object? lastError;
-    for (var attempt = 0; attempt < 2; attempt++) {
-      if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 2));
-      try {
-        return await _request(job, prep, s);
-      } on _RetryableError catch (e) {
-        lastError = e;
+    final errors = <String>[];
+    for (final p in providers) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 2));
+        try {
+          final photo = await upload(p);
+          final out = switch (p) {
+            'gemini' => await _gemini(job, photo, ref, s),
+            'cloudflare' => await _cloudflare(job, photo, ref, s),
+            _ => await _openai(job, photo, ref, s),
+          };
+          job.provider = p;
+          return out;
+        } on _RetryableError catch (e) {
+          if (attempt == 1) errors.add(e.message);
+        } catch (e) {
+          errors.add('$e');
+          break; // not retryable with this provider; try the next one
+        }
       }
     }
-    throw lastError ?? 'No image returned';
+    throw errors.length == 1 ? errors.first : errors.join(' | ');
   }
 
-  /// POST /v1/images/edits with streaming partial images.
-  Future<Uint8List> _request(
+  // ------------------------------------------------------------------ Gemini
+
+  /// Gemini (Nano Banana) image editing via the Interactions API.
+  Future<Uint8List> _gemini(
     AiJob job,
-    _PrepResult prep,
+    Uint8List photo,
+    Uint8List? ref,
+    BoothSettings s,
+  ) async {
+    final body = jsonEncode({
+      'model': s.geminiModel,
+      'input': [
+        {
+          'type': 'text',
+          'text': buildStylePrompt(job.style, s, hasReference: ref != null),
+        },
+        {
+          'type': 'image',
+          'mime_type': 'image/jpeg',
+          'data': base64Encode(photo),
+        },
+        if (ref != null)
+          {
+            'type': 'image',
+            'mime_type': 'image/jpeg',
+            'data': base64Encode(ref),
+          },
+      ],
+      'response_format': {
+        'type': 'image',
+        'mime_type': 'image/jpeg',
+        'aspect_ratio': '3:4',
+        'image_size': s.geminiImageSize,
+      },
+    });
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final req = await client.postUrl(
+        Uri.parse('$geminiBaseUrl/interactions'),
+      );
+      req.headers
+        ..set('x-goog-api-key', s.geminiKey.trim())
+        ..set('Api-Revision', geminiApiRevision)
+        ..contentType = ContentType.json;
+      final bytes = utf8.encode(body);
+      req.contentLength = bytes.length;
+      req.add(bytes);
+      job._set(AiStatus.generating);
+      final res = await req.close().timeout(_timeout);
+      final text = await utf8.decodeStream(res).timeout(_timeout);
+      if (res.statusCode != 200) {
+        final msg = _apiError('Gemini', res.statusCode, text);
+        // A free-tier key has zero image quota: retrying can't help.
+        if (res.statusCode == 429 && text.contains('Free Tier')) {
+          throw 'Gemini key has no image quota (free tier). '
+              'Enable billing for this key in Google AI Studio.';
+        }
+        if (res.statusCode == 429 || res.statusCode >= 500) {
+          throw _RetryableError(msg);
+        }
+        throw msg;
+      }
+      final image = geminiImageFrom(jsonDecode(text));
+      if (image == null) {
+        final said = geminiTextFrom(jsonDecode(text));
+        throw 'The AI could not create this picture'
+            '${said.isEmpty ? ' (it may have been blocked by safety filters)' : ': $said'}';
+      }
+      return image;
+    } on TimeoutException {
+      throw _RetryableError('AI took too long (timeout)');
+    } on SocketException catch (e) {
+      throw _RetryableError('No internet connection (${e.message})');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Finds the output image in a Gemini response. Tolerant of both the
+  /// Interactions format (`{"type":"image","data":...}` blocks inside
+  /// `model_output` steps) and the older generateContent format
+  /// (`inlineData.data`). Images inside "thought" steps are interim drafts
+  /// and only used if nothing else is found.
+  @visibleForTesting
+  static Uint8List? geminiImageFrom(Object? json) {
+    final found = <(String, bool)>[];
+    void walk(Object? node, bool thought) {
+      if (node is List) {
+        for (final n in node) {
+          walk(n, thought);
+        }
+      } else if (node is Map) {
+        final t =
+            thought || node['type'] == 'thought' || node['thought'] == true;
+        final type = node['type'];
+        final data = node['data'];
+        if (type == 'image' && data is String && data.isNotEmpty) {
+          found.add((data, t));
+        }
+        for (final k in ['inlineData', 'inline_data']) {
+          final inline = node[k];
+          if (inline is Map && inline['data'] is String) {
+            found.add((inline['data'] as String, t));
+          }
+        }
+        for (final v in node.values) {
+          if (v is Map || v is List) walk(v, t);
+        }
+      }
+    }
+
+    walk(json, false);
+    if (found.isEmpty) return null;
+    final finals = found.where((f) => !f.$2).toList();
+    return base64Decode((finals.isNotEmpty ? finals : found).last.$1);
+  }
+
+  /// Text the model returned (e.g. why it refused), outside thought steps.
+  @visibleForTesting
+  static String geminiTextFrom(Object? json) {
+    final out = <String>[];
+    void walk(Object? node, bool thought) {
+      if (node is List) {
+        for (final n in node) {
+          walk(n, thought);
+        }
+      } else if (node is Map) {
+        final t =
+            thought || node['type'] == 'thought' || node['thought'] == true;
+        if (!t && node['text'] is String) out.add(node['text'] as String);
+        for (final v in node.values) {
+          if (v is Map || v is List) walk(v, t);
+        }
+      }
+    }
+
+    walk(json, false);
+    final text = out.join(' ').trim();
+    return text.length > 200 ? '${text.substring(0, 200)}…' : text;
+  }
+
+  // -------------------------------------------------------------- Cloudflare
+
+  /// Cloudflare Workers AI, FLUX.2 [klein]: multipart with the guest photo as
+  /// input_image_0 and the template as input_image_1. Output 768x1024.
+  Future<Uint8List> _cloudflare(
+    AiJob job,
+    Uint8List photo,
+    Uint8List? ref,
+    BoothSettings s,
+  ) async {
+    final fields = <String, String>{
+      'prompt': buildStylePrompt(job.style, s, hasReference: ref != null),
+      'width': '768',
+      'height': '1024',
+    };
+    final boundary = '----booth${DateTime.now().microsecondsSinceEpoch}';
+    final body = BytesBuilder(copy: false);
+    void add(String v) => body.add(utf8.encode(v));
+    fields.forEach((k, v) {
+      add(
+        '--$boundary\r\nContent-Disposition: form-data; name="$k"\r\n\r\n$v\r\n',
+      );
+    });
+    final images = [photo, ?ref];
+    for (var k = 0; k < images.length; k++) {
+      add(
+        '--$boundary\r\nContent-Disposition: form-data; name="input_image_$k"; '
+        'filename="image$k.jpg"\r\nContent-Type: image/jpeg\r\n\r\n',
+      );
+      body.add(images[k]);
+      add('\r\n');
+    }
+    add('--$boundary--\r\n');
+
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final req = await client.postUrl(
+        Uri.parse(
+          '$cloudflareBaseUrl/accounts/${s.cfAccountId.trim()}/ai/run/${s.cfModel.trim()}',
+        ),
+      );
+      req.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer ${s.cfToken.trim()}')
+        ..set(
+          HttpHeaders.contentTypeHeader,
+          'multipart/form-data; boundary=$boundary',
+        );
+      final bytes = body.takeBytes();
+      req.contentLength = bytes.length;
+      req.add(bytes);
+      job._set(AiStatus.generating);
+      final res = await req.close().timeout(_timeout);
+      final text = await utf8.decodeStream(res).timeout(_timeout);
+      if (res.statusCode != 200) {
+        final msg = _apiError('Cloudflare', res.statusCode, text);
+        // Free daily allowance used up: blocked until 00:00 UTC.
+        if (text.toLowerCase().contains('neuron')) {
+          throw 'Cloudflare free daily limit reached (resets 00:00 UTC). $msg';
+        }
+        if (res.statusCode == 429 || res.statusCode >= 500) {
+          throw _RetryableError(msg);
+        }
+        throw msg;
+      }
+      final json = jsonDecode(text);
+      final b64 = json is Map
+          ? ((json['result'] is Map ? json['result']['image'] : null) ??
+                json['image'])
+          : null;
+      if (b64 is! String || b64.isEmpty) {
+        throw 'The AI could not create this picture (no image returned)';
+      }
+      return base64Decode(b64);
+    } on TimeoutException {
+      throw _RetryableError('AI took too long (timeout)');
+    } on SocketException catch (e) {
+      throw _RetryableError('No internet connection (${e.message})');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  // ------------------------------------------------------------------ OpenAI
+
+  /// POST /v1/images/edits with streaming partial images.
+  Future<Uint8List> _openai(
+    AiJob job,
+    Uint8List photo,
+    Uint8List? ref,
     BoothSettings s,
   ) async {
     final fields = <String, String>{
       'model': s.aiModel,
-      'prompt': buildEditPrompt(job.scene, s),
+      'prompt': buildStylePrompt(job.style, s, hasReference: ref != null),
       'n': '1',
       'size': '1024x1536', // portrait; supported by every GPT Image model
       'quality': s.aiQuality,
@@ -373,19 +477,16 @@ class AiService {
         '--$boundary\r\nContent-Disposition: form-data; name="$k"\r\n\r\n$v\r\n',
       );
     });
-    void file(String name, String filename, String type, Uint8List data) {
+    // Several input images (guest photo + template) use the image[] field.
+    final images = [photo, ?ref];
+    for (var k = 0; k < images.length; k++) {
       add(
-        '--$boundary\r\nContent-Disposition: form-data; name="$name"; filename="$filename"\r\n'
-        'Content-Type: $type\r\n\r\n',
+        '--$boundary\r\nContent-Disposition: form-data; '
+        'name="${images.length > 1 ? 'image[]' : 'image'}"; filename="image${k + 1}.jpg"\r\n'
+        'Content-Type: image/jpeg\r\n\r\n',
       );
-      body.add(data);
+      body.add(images[k]);
       add('\r\n');
-    }
-
-    file('image', 'photo.jpg', 'image/jpeg', prep.photoJpeg);
-    // Transparent = may be edited (background); opaque = keep (the people).
-    if (prep.maskPng != null) {
-      file('mask', 'mask.png', 'image/png', prep.maskPng!);
     }
     add('--$boundary--\r\n');
 
@@ -407,7 +508,7 @@ class AiService {
 
       if (res.statusCode != 200) {
         final text = await utf8.decodeStream(res).timeout(_timeout);
-        final msg = _apiError(res.statusCode, text);
+        final msg = _apiError('OpenAI', res.statusCode, text);
         if (res.statusCode == 429 || res.statusCode >= 500) {
           throw _RetryableError(msg);
         }
@@ -439,7 +540,7 @@ class AiService {
         final event = jsonDecode(payload) as Map<String, dynamic>;
         final type = event['type'] as String? ?? '';
         if (event['error'] != null || type.endsWith('error')) {
-          throw _RetryableError(_apiError(500, payload));
+          throw _RetryableError(_apiError('OpenAI', 500, payload));
         }
         final b64 = event['b64_json'] as String?;
         if (b64 == null) continue;
@@ -473,34 +574,70 @@ class AiService {
     return base64Decode(b64);
   }
 
-  String _apiError(int code, String body) {
+  String _apiError(String who, int code, String body) {
+    // Find the first "message" anywhere (Google sometimes wraps errors in a
+    // list, OpenAI uses {"error":{"message":...}}).
+    String? find(Object? n) {
+      if (n is Map) {
+        final e = n['error'];
+        if (e is Map && e['message'] is String) return e['message'] as String;
+        if (n['message'] is String) return n['message'] as String;
+        for (final v in n.values) {
+          final m = find(v);
+          if (m != null) return m;
+        }
+      } else if (n is List) {
+        for (final v in n) {
+          final m = find(v);
+          if (m != null) return m;
+        }
+      }
+      return null;
+    }
+
     try {
-      final msg = (jsonDecode(body) as Map)['error']?['message'];
-      if (msg != null) return 'OpenAI error $code: $msg';
+      final msg = find(jsonDecode(body));
+      if (msg != null) return '$who error $code: $msg';
     } catch (_) {}
-    return 'OpenAI error $code';
+    final snippet = body.trim();
+    return snippet.isEmpty
+        ? '$who error $code'
+        : '$who error $code: ${snippet.length > 160 ? '${snippet.substring(0, 160)}…' : snippet}';
   }
 
   /// Quick check used by the settings screen: is the key valid and does it
   /// have access to the selected model?
-  Future<String> testConnection() async {
+  Future<String> testConnection(String provider) async {
     final s = BoothSettings.instance;
+    if (provider == 'cloudflare') return _testCloudflare(s);
+    final gemini = provider == 'gemini';
+    final model = gemini ? s.geminiModel : s.aiModel;
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     try {
       final req = await client.getUrl(
-        Uri.parse('$baseUrl/models/${Uri.encodeComponent(s.aiModel)}'),
+        Uri.parse(
+          '${gemini ? geminiBaseUrl : baseUrl}/models/${Uri.encodeComponent(model)}',
+        ),
       );
-      req.headers.set(
-        HttpHeaders.authorizationHeader,
-        'Bearer ${s.openAiKey.trim()}',
-      );
+      if (gemini) {
+        req.headers.set('x-goog-api-key', s.geminiKey.trim());
+      } else {
+        req.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${s.openAiKey.trim()}',
+        );
+      }
       final res = await req.close().timeout(const Duration(seconds: 15));
       final text = await utf8.decodeStream(res);
       if (res.statusCode == 200) {
-        return '✔ Connected. Model "${s.aiModel}" is available.';
+        return gemini
+            ? '✔ Key valid, model "$model" available. Note: image generation '
+                  'also needs billing enabled on this key (free-tier keys get '
+                  '0 image quota).'
+            : '✔ Connected. Model "$model" is available.';
       }
-      return '✖ ${_apiError(res.statusCode, text)}';
+      return '✖ ${_apiError(gemini ? 'Gemini' : 'OpenAI', res.statusCode, text)}';
     } catch (e) {
       return '✖ $e';
     } finally {
@@ -508,23 +645,77 @@ class AiService {
     }
   }
 
-  /// Adds the event name/hashtag strip to the AI image (drawn with dart:ui,
-  /// so it works even after the visitor has left the screen).
-  Future<Uint8List> _brand(ui.Image ai, BoothSettings s) async {
-    final w = ai.width.toDouble(), h = ai.height.toDouble();
+  Future<String> _testCloudflare(BoothSettings s) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client.getUrl(
+        Uri.parse(
+          '$cloudflareBaseUrl/accounts/${s.cfAccountId.trim()}/ai/models/search'
+          '?search=${Uri.encodeComponent(s.cfModel.split('/').last)}',
+        ),
+      );
+      req.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${s.cfToken.trim()}',
+      );
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      final text = await utf8.decodeStream(res);
+      if (res.statusCode == 200) {
+        final found = text.contains(s.cfModel.trim());
+        return found
+            ? '✔ Connected. Model "${s.cfModel}" is available. '
+                  'Free plan: about 60 photos per day, then paused until 00:00 UTC.'
+            : '✔ Token and account OK, but model "${s.cfModel}" was not found.';
+      }
+      return '✖ ${_apiError('Cloudflare', res.statusCode, text)} '
+          '(token needs Workers AI Read + Edit on this account)';
+    } catch (e) {
+      return '✖ $e';
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Puts the AI image into the booth's event frame (drawn with dart:ui, so
+  /// it works even after the visitor has left the screen).
+  Future<Uint8List> _brand(ui.Image ai, AiStyle style, BoothSettings s) async {
+    // Output canvas: 1080 wide, the AI image's aspect plus a bottom banner.
+    const w = 1080.0;
+    final border = w * 0.035;
+    final innerW = w - border * 2;
+    final innerH = innerW * ai.height / ai.width;
+    final banner = w * 0.2;
+    final h = border + innerH + banner;
     final rec = ui.PictureRecorder();
     final c = Canvas(rec);
-    c.drawImage(ai, Offset.zero, Paint()..filterQuality = FilterQuality.high);
-    final band = h * 0.14;
+    final c1 = style.colors.first, c2 = style.colors.last;
+
+    // Frame background: style gradient.
     c.drawRect(
-      Rect.fromLTWH(0, h - band, w, band),
-      Paint()
-        ..shader = ui.Gradient.linear(Offset(0, h - band), Offset(0, h), [
-          const Color(0x00000000),
-          const Color(0xD9000000),
-        ]),
+      Rect.fromLTWH(0, 0, w, h),
+      Paint()..shader = ui.Gradient.linear(Offset.zero, Offset(w, h), [c1, c2]),
     );
-    final pad = w * 0.045;
+    // Photo with rounded corners and a white keyline.
+    final photoRect = Rect.fromLTWH(border, border, innerW, innerH);
+    final rr = RRect.fromRectAndRadius(photoRect, Radius.circular(w * 0.03));
+    c.save();
+    c.clipRRect(rr);
+    c.drawImageRect(
+      ai,
+      Rect.fromLTWH(0, 0, ai.width.toDouble(), ai.height.toDouble()),
+      photoRect,
+      Paint()..filterQuality = FilterQuality.high,
+    );
+    c.restore();
+    c.drawRRect(
+      rr,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = w * 0.006
+        ..color = Colors.white,
+    );
+
     ui.Paragraph para(
       String text,
       double size,
@@ -538,42 +729,62 @@ class AiService {
               ui.ParagraphStyle(textAlign: align, maxLines: 1, ellipsis: '…'),
             )
             ..pushStyle(
-              ui.TextStyle(color: color, fontSize: size, fontWeight: weight),
+              ui.TextStyle(
+                color: color,
+                fontSize: size,
+                fontWeight: weight,
+                fontFamily: 'Orbitron',
+                shadows: const [
+                  Shadow(color: Color(0x88000000), blurRadius: 8),
+                ],
+              ),
             )
             ..addText(text);
       return b.build()..layout(ui.ParagraphConstraints(width: maxW));
     }
 
-    final title = para(
-      s.eventName,
-      w * 0.052,
-      FontWeight.w900,
-      Colors.white,
-      w * 0.6,
-    );
-    final tag = para(
-      s.hashtag,
-      w * 0.034,
-      FontWeight.w600,
-      Colors.white70,
-      w * 0.36,
-      align: TextAlign.right,
-    );
+    // Style badge on the photo (top-left pill).
     final badge = para(
-      '✨ AI PHOTO BOOTH',
-      w * 0.026,
+      'AI · ${style.name.toUpperCase()}',
+      w * 0.03,
       FontWeight.w700,
-      const Color(0xFF67E8F9),
-      w * 0.6,
+      Colors.white,
+      innerW * 0.8,
     );
-    c.drawParagraph(badge, Offset(pad, h - pad - title.height - badge.height));
-    c.drawParagraph(title, Offset(pad, h - pad - title.height));
+    final bw = badge.longestLine + w * 0.05;
+    final bh = badge.height + w * 0.025;
+    final bRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(border + w * 0.03, border + w * 0.03, bw, bh),
+      Radius.circular(bh / 2),
+    );
+    c.drawRRect(bRect, Paint()..color = const Color(0xAA000000));
     c.drawParagraph(
-      tag,
-      Offset(w - pad - w * 0.36, h - pad - tag.height * 1.1),
+      badge,
+      Offset(bRect.left + w * 0.025, bRect.top + w * 0.0125),
     );
 
-    final out = await rec.endRecording().toImage(ai.width, ai.height);
+    // Bottom banner: event name, hashtag, booth label.
+    final top = border + innerH;
+    final title = para(
+      s.eventName,
+      w * 0.06,
+      FontWeight.w900,
+      Colors.white,
+      w - border * 2,
+    );
+    final sub = para(
+      '${s.hashtag}  ·  AI PHOTO BOOTH',
+      w * 0.032,
+      FontWeight.w600,
+      Colors.white.withValues(alpha: 0.85),
+      w - border * 2,
+    );
+    final block = title.height + sub.height + w * 0.012;
+    final y0 = top + (banner - block) / 2;
+    c.drawParagraph(title, Offset(border, y0));
+    c.drawParagraph(sub, Offset(border, y0 + title.height + w * 0.012));
+
+    final out = await rec.endRecording().toImage(w.round(), h.round());
     final bytes = await out.toByteData(format: ui.ImageByteFormat.png);
     out.dispose();
     return bytes!.buffer.asUint8List();
@@ -592,153 +803,78 @@ class _RetryableError implements Exception {
 // ---------------------------------------------------------------------------
 
 class _PrepJob {
-  _PrepJob(
-    this.jpeg,
-    this.turns,
-    this.mirror,
-    this.maskRgba,
-    this.maskW,
-    this.maskH,
-  );
+  _PrepJob(this.jpeg, this.turns, this.mirror, this.aspect);
   final Uint8List jpeg;
   final int turns;
   final bool mirror;
-  final Uint8List? maskRgba;
-  final int maskW, maskH;
+  final double aspect;
 }
 
-class _PrepResult {
-  _PrepResult(this.photoJpeg, this.maskPng);
-  final Uint8List photoJpeg;
-
-  /// Same size as the photo. Opaque = person (keep), transparent = edit.
-  final Uint8List? maskPng;
-}
-
-/// Upright + same rotate/mirror as on screen, crop to the 2:3 output aspect,
-/// downscale to max 1024x1536 and re-encode. The person mask gets exactly the
-/// same transforms so it lines up with the photo.
-_PrepResult _prepareUpload(_PrepJob job) {
-  var photo = img.bakeOrientation(img.decodeImage(job.jpeg)!);
-  img.Image? mask;
-  if (job.maskRgba != null && job.maskW > 0) {
-    // The cut-out was made from the upright photo, downscaled; match it.
-    photo = img.copyResize(photo, width: job.maskW, height: job.maskH);
-    mask = img.Image(width: job.maskW, height: job.maskH, numChannels: 4);
-    final src = job.maskRgba!;
-    var i = 0;
-    for (final p in mask) {
-      p
-        ..r = 0
-        ..g = 0
-        ..b = 0
-        ..a = src[i + 3];
-      i += 4;
-    }
+/// Upright + same rotate/mirror as on screen, crop to the provider's output
+/// aspect, downscale to max 1536 px tall and re-encode.
+Uint8List _prepareUpload(_PrepJob job) {
+  var im = img.bakeOrientation(img.decodeImage(job.jpeg)!);
+  if (job.turns % 4 != 0) {
+    im = img.copyRotate(im, angle: 90 * (job.turns % 4));
   }
-
-  img.Image transform(img.Image im) {
-    if (job.turns % 4 != 0) {
-      im = img.copyRotate(im, angle: 90 * (job.turns % 4));
-    }
-    if (job.mirror) im = img.flipHorizontal(im);
-    const targetAspect = 1024 / 1536;
-    final aspect = im.width / im.height;
-    if (aspect > targetAspect) {
-      final cw = (im.height * targetAspect).round();
-      im = img.copyCrop(
-        im,
-        x: (im.width - cw) ~/ 2,
-        y: 0,
-        width: cw,
-        height: im.height,
-      );
-    } else if (aspect < targetAspect) {
-      final ch = (im.width / targetAspect).round();
-      im = img.copyCrop(
-        im,
-        x: 0,
-        y: (im.height - ch) ~/ 2,
-        width: im.width,
-        height: ch,
-      );
-    }
-    if (im.height > 1536) {
-      im = img.copyResize(
-        im,
-        height: 1536,
-        interpolation: img.Interpolation.cubic,
-      );
-    }
-    return im;
+  if (job.mirror) im = img.flipHorizontal(im);
+  final aspect = im.width / im.height;
+  if (aspect > job.aspect) {
+    final cw = (im.height * job.aspect).round();
+    im = img.copyCrop(
+      im,
+      x: (im.width - cw) ~/ 2,
+      y: 0,
+      width: cw,
+      height: im.height,
+    );
+  } else if (aspect < job.aspect) {
+    final ch = (im.width / job.aspect).round();
+    im = img.copyCrop(
+      im,
+      x: 0,
+      y: (im.height - ch) ~/ 2,
+      width: im.width,
+      height: ch,
+    );
   }
-
-  photo = transform(photo);
-  final maskOut = mask == null ? null : transform(mask);
-  return _PrepResult(
-    img.encodeJpg(photo, quality: 90),
-    maskOut == null ? null : img.encodePng(maskOut),
-  );
+  if (im.height > 1536) {
+    im = img.copyResize(
+      im,
+      height: 1536,
+      interpolation: img.Interpolation.cubic,
+    );
+  }
+  return img.encodeJpg(im, quality: 90);
 }
 
-class _CompositeJob {
-  _CompositeJob(
-    this.aiJpeg,
-    this.photoJpeg,
-    this.maskPng,
-    this.tintArgb,
-    this.strength,
-  );
-  final Uint8List aiJpeg, photoJpeg, maskPng;
-  final int tintArgb;
-  final double strength;
-}
-
-/// Identity lock: AI background + the ORIGINAL person pixels on top (soft
-/// mask edges), with a light colour grade so the person matches the scene.
-Uint8List _composite(_CompositeJob job) {
-  final ai = img.decodeJpg(job.aiJpeg)!;
-  final w = ai.width, h = ai.height;
-  final photo = img.copyResize(
-    img.decodeJpg(job.photoJpeg)!,
-    width: w,
-    height: h,
-    interpolation: img.Interpolation.cubic,
-  );
-  final mask = img.copyResize(
-    img.decodePng(job.maskPng)!,
-    width: w,
-    height: h,
-    interpolation: img.Interpolation.linear,
-  );
-  final tr = (job.tintArgb >> 16) & 0xFF,
-      tg = (job.tintArgb >> 8) & 0xFF,
-      tb = job.tintArgb & 0xFF;
-  final k = job.strength;
-  for (var y = 0; y < h; y++) {
-    for (var x = 0; x < w; x++) {
-      final a = mask.getPixel(x, y).a / 255.0;
-      if (a <= 0.01) continue;
-      final o = photo.getPixel(x, y);
-      // Soft-light-ish grade: blend towards (original * tint).
-      final r = o.r * (1 - k) + (o.r * tr / 255) * k;
-      final g = o.g * (1 - k) + (o.g * tg / 255) * k;
-      final b = o.b * (1 - k) + (o.b * tb / 255) * k;
-      final p = ai.getPixel(x, y);
-      p
-        ..r = p.r * (1 - a) + r * a
-        ..g = p.g * (1 - a) + g * a
-        ..b = p.b * (1 - a) + b * a;
-    }
+/// Template reference: decode any format, max 1024 px, JPEG.
+Uint8List _prepareRef(Uint8List bytes) {
+  var im = img.decodeImage(bytes);
+  if (im == null) return bytes;
+  im = img.bakeOrientation(im);
+  final longSide = im.width > im.height ? im.width : im.height;
+  if (longSide > 1024) {
+    im = im.width > im.height
+        ? img.copyResize(
+            im,
+            width: 1024,
+            interpolation: img.Interpolation.cubic,
+          )
+        : img.copyResize(
+            im,
+            height: 1024,
+            interpolation: img.Interpolation.cubic,
+          );
   }
-  return img.encodeJpg(ai, quality: 92);
+  return img.encodeJpg(im, quality: 90);
 }
 
 /// Downscaled copies (max 768 px) for the Claude check: faster, cheaper.
 List<Uint8List> _smallJpegs(List<Uint8List> jpegs) => [
   for (final j in jpegs)
     () {
-      var im = img.decodeJpg(j)!;
+      var im = img.decodeImage(j)!;
       if (im.height > 768) im = img.copyResize(im, height: 768);
       return img.encodeJpg(im, quality: 85);
     }(),

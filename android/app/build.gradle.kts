@@ -30,30 +30,15 @@ android {
         versionName = flutter.versionName
     }
 
-    // MediaPipe loads the gesture model straight from the APK.
-    androidResources {
-        noCompress += "task"
-    }
-
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
         }
     }
 }
 
 flutter {
     source = "../.."
-}
-
-dependencies {
-    // Hand gesture recognition (thumbs up) for touchless template selection.
-    // 0.10.x keeps minSdk 24; 1.x needs Android 9+, too new for some TVs.
-    implementation("com.google.mediapipe:tasks-vision:0.10.35")
 }

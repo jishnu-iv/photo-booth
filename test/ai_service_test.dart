@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -10,34 +8,126 @@ import 'package:merge_ai/services/ai_service.dart';
 import 'package:merge_ai/services/claude_qc_service.dart';
 import 'package:merge_ai/services/settings.dart';
 import 'package:merge_ai/services/share_server.dart';
+import 'package:merge_ai/styles/ai_styles.dart';
+import 'package:merge_ai/styles/style_refs.dart';
 
-/// Full AI pipeline against local mocks of OpenAI images/edits and the
-/// Claude Messages API: upload + mask, streamed partials, identity lock,
-/// quality check with regeneration, branding, files on disk.
+/// Full AI pipeline against local mocks of Gemini (Interactions API), OpenAI
+/// images/edits and the Claude Messages API: request format, response
+/// parsing, provider fallback, quality check with regeneration, framing,
+/// files on disk.
 void main() {
+  late HttpServer gemini;
   late HttpServer openai;
   late HttpServer claude;
+  late HttpServer cloudflare;
+  final cfRequests = <Map<String, String>>[];
   late Directory tmp;
+  final geminiRequests = <Map<String, dynamic>>[];
   final openaiRequests = <Map<String, String>>[];
   final claudeRequests = <Map<String, dynamic>>[];
-  var openaiMode = 'stream';
+  var geminiMode = 'ok'; // ok | text | 500
+  var openaiMode = 'stream'; // stream | json | error
   var claudeVerdicts = <bool>[]; // consumed in order; empty = 500 error
 
-  // AI "result": solid blue everywhere (the mock AI repaints the person too).
-  String aiB64() => base64Encode(
-    img.encodeJpg(
-      img.Image(width: 1024, height: 1536)..clear(img.ColorRgb8(0, 0, 255)),
-    ),
-  );
+  String jpegB64(int r, int g, int b, {int w = 768, int h = 1024}) =>
+      base64Encode(
+        img.encodeJpg(
+          img.Image(width: w, height: h)..clear(img.ColorRgb8(r, g, b)),
+        ),
+      );
+
+  final kStyle = kAiStyles.firstWhere((s) => s.id == 'animated_feature');
+  final kOutfit = kAiStyles.firstWhere((s) => s.photoreal);
 
   setUpAll(() async {
     tmp = await Directory.systemTemp.createTemp('booth_test');
     ShareServer.instance.photosDir = tmp;
     BoothSettings.instance
-      ..openAiKey = 'sk-test'
+      ..geminiModel = 'gemini-nano-banana-3'
+      ..geminiImageSize = '1K'
       ..aiModel = 'gpt-image-2.6-flare'
-      ..aiQuality = 'medium'
-      ..aiIdentityLock = true;
+      ..aiQuality = 'medium';
+
+    gemini = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    AiService.geminiBaseUrl = 'http://127.0.0.1:${gemini.port}/v1beta';
+    gemini.listen((req) async {
+      final body =
+          jsonDecode(await utf8.decodeStream(req)) as Map<String, dynamic>;
+      body['_path'] = req.uri.path;
+      body['_headers'] = {
+        'x-goog-api-key': req.headers.value('x-goog-api-key'),
+        'api-revision': req.headers.value('api-revision'),
+      };
+      geminiRequests.add(body);
+      final res = req.response..headers.contentType = ContentType.json;
+      if (geminiMode == 'free') {
+        res.statusCode = 429;
+        res.write(
+          jsonEncode({
+            'error': {
+              'message':
+                  'Rate limit exceeded for model gemini-nano-banana-3 (limit: 0 input tokens per minute on Free Tier).',
+              'code': 'too_many_requests',
+            },
+          }),
+        );
+      } else if (geminiMode == '500') {
+        res.statusCode = 500;
+        res.write(
+          jsonEncode({
+            'error': {
+              'code': 500,
+              'message': 'Internal error',
+              'status': 'INTERNAL',
+            },
+          }),
+        );
+      } else if (geminiMode == 'text') {
+        res.write(
+          jsonEncode({
+            'steps': [
+              {
+                'type': 'model_output',
+                'content': [
+                  {'type': 'text', 'text': 'I can not edit this image.'},
+                ],
+              },
+            ],
+          }),
+        );
+      } else {
+        // A draft image in a thought step (red) and the final one (blue).
+        res.write(
+          jsonEncode({
+            'id': 'int_123',
+            'steps': [
+              {
+                'type': 'thought',
+                'summary': [
+                  {
+                    'type': 'image',
+                    'mime_type': 'image/jpeg',
+                    'data': jpegB64(255, 0, 0),
+                  },
+                ],
+              },
+              {
+                'type': 'model_output',
+                'content': [
+                  {'type': 'text', 'text': 'Here you go!'},
+                  {
+                    'type': 'image',
+                    'mime_type': 'image/jpeg',
+                    'data': jpegB64(0, 0, 255),
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+      }
+      await res.close();
+    });
 
     openai = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     AiService.baseUrl = 'http://127.0.0.1:${openai.port}/v1';
@@ -51,23 +141,17 @@ void main() {
         final start = m.end;
         final end = text.indexOf('\r\n--', start);
         final name = m.group(1)!;
-        fields[name] = (name == 'image' || name == 'mask')
+        fields[name] = name.startsWith('image')
             ? '<${end - start} bytes>'
-            : text.substring(start, end);
-        if (name == 'mask') {
-          final png = img.decodePng(
-            Uint8List.fromList(latin1.encode(text.substring(start, end))),
-          )!;
-          fields['mask_size'] = '${png.width}x${png.height}';
-          fields['mask_center_alpha'] =
-              '${png.getPixel(png.width ~/ 2, png.height ~/ 2).a}';
-          fields['mask_corner_alpha'] = '${png.getPixel(2, 2).a}';
-        }
+            : utf8.decode(latin1.encode(text.substring(start, end)));
       }
+      fields['image_count'] =
+          '${RegExp(r'name="image(\[\])?"').allMatches(text).length}';
       fields['auth'] = req.headers.value('authorization') ?? '';
       openaiRequests.add(fields);
 
       final res = req.response;
+      final b64 = jpegB64(0, 255, 0, w: 1024, h: 1536);
       if (openaiMode == 'error') {
         res.statusCode = 400;
         res.write(
@@ -80,7 +164,7 @@ void main() {
         res.write(
           jsonEncode({
             'data': [
-              {'b64_json': aiB64()},
+              {'b64_json': b64},
             ],
           }),
         );
@@ -92,11 +176,41 @@ void main() {
           'image_edit.completed',
         ]) {
           res.write(
-            'event: $type\ndata: ${jsonEncode({'type': type, 'b64_json': aiB64()})}\n\n',
+            'event: $type\ndata: ${jsonEncode({'type': type, 'b64_json': b64})}\n\n',
           );
           await res.flush();
         }
       }
+      await res.close();
+    });
+
+    cloudflare = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    AiService.cloudflareBaseUrl =
+        'http://127.0.0.1:${cloudflare.port}/client/v4';
+    cloudflare.listen((req) async {
+      final body = await req.fold<List<int>>([], (a, b) => a..addAll(b));
+      final text = latin1.decode(body);
+      final fields = <String, String>{'_path': req.uri.path};
+      for (final m in RegExp(
+        r'name="([^"]+)"(?:; filename="[^"]*")?\r\n(?:Content-Type: [^\r]+\r\n)?\r\n',
+      ).allMatches(text)) {
+        final start = m.end;
+        final end = text.indexOf('\r\n--', start);
+        final name = m.group(1)!;
+        fields[name] = name.startsWith('input_image')
+            ? '<${end - start} bytes>'
+            : utf8.decode(latin1.encode(text.substring(start, end)));
+      }
+      fields['auth'] = req.headers.value('authorization') ?? '';
+      cfRequests.add(fields);
+      final res = req.response..headers.contentType = ContentType.json;
+      res.write(
+        jsonEncode({
+          'result': {'image': jpegB64(255, 0, 255)},
+          'success': true,
+          'errors': [],
+        }),
+      );
       await res.close();
     });
 
@@ -129,7 +243,7 @@ void main() {
                 'type': 'text',
                 'text': jsonEncode({
                   'pass': pass,
-                  'issues': pass ? [] : ['Face looks different'],
+                  'issues': pass ? [] : ['Face is not recognisable'],
                 }),
               },
             ],
@@ -141,54 +255,51 @@ void main() {
   });
 
   tearDownAll(() async {
+    await gemini.close(force: true);
     await openai.close(force: true);
     await claude.close(force: true);
+    await cloudflare.close(force: true);
     await tmp.delete(recursive: true);
   });
 
-  /// Original photo: solid red, 1024x1536 so no cropping happens.
+  setUp(() {
+    geminiRequests.clear();
+    openaiRequests.clear();
+    claudeRequests.clear();
+    cfRequests.clear();
+    geminiMode = 'ok';
+    openaiMode = 'stream';
+    claudeVerdicts = [];
+    BoothSettings.instance
+      ..aiProvider = 'gemini'
+      ..geminiKey = 'g-test'
+      ..openAiKey = ''
+      ..cfAccountId = ''
+      ..cfToken = ''
+      ..anthropicKey = ''
+      ..aiQualityCheck = true;
+  });
+
+  /// Original photo: solid grey, 1080x1440 (3:4).
   Future<File> photo() async {
     final f = File(
       '${tmp.path}/in_${DateTime.now().microsecondsSinceEpoch}.jpg',
     );
     await f.writeAsBytes(
       img.encodeJpg(
-        img.Image(width: 1024, height: 1536)..clear(img.ColorRgb8(255, 0, 0)),
+        img.Image(width: 1080, height: 1440)
+          ..clear(img.ColorRgb8(128, 128, 128)),
       ),
     );
     return f;
   }
 
-  /// Person cut-out: opaque rectangle in the middle, transparent elsewhere.
-  Future<ui.Image> cutout() async {
-    const w = 512, h = 768;
-    final px = Uint8List(w * h * 4);
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        final inside = x > w * 0.3 && x < w * 0.7 && y > h * 0.3 && y < h * 0.9;
-        px[(y * w + x) * 4 + 3] = inside ? 255 : 0;
-      }
-    }
-    final c = Completer<ui.Image>();
-    ui.decodeImageFromPixels(px, w, h, ui.PixelFormat.rgba8888, c.complete);
-    return c.future;
-  }
-
-  Future<AiJob> runJob(
-    WidgetTester tester,
-    String id, {
-    bool withMask = false,
-  }) async {
+  Future<AiJob> runJob(WidgetTester tester, String id, {AiStyle? style}) async {
     late AiJob job;
     // flutter_test fakes HttpClient (always 400); use real sockets here.
     await tester.runAsync(
       () => HttpOverrides.runWithHttpOverrides(() async {
-        job = AiService.instance.start(
-          id,
-          await photo(),
-          kAiScenes.first,
-          cutout: withMask ? await cutout() : null,
-        );
+        job = AiService.instance.start(id, await photo(), style ?? kStyle);
         final done = Completer<void>();
         void check() {
           if (job.status == AiStatus.done || job.status == AiStatus.failed) {
@@ -204,92 +315,171 @@ void main() {
     return job;
   }
 
-  testWidgets('streamed result is saved; prompt carries the editing rules', (
-    tester,
-  ) async {
-    openaiMode = 'stream';
-    openaiRequests.clear();
-    BoothSettings.instance.anthropicKey = '';
-    final job = await runJob(tester, 'stream1');
-
-    expect(job.error, isNull);
-    expect(job.status, AiStatus.done);
-    expect(job.partials, 2);
-    final req = openaiRequests.single;
-    expect(req['auth'], 'Bearer sk-test');
-    expect(req['model'], 'gpt-image-2.6-flare');
-    expect(req['size'], '1024x1536');
-    expect(req['stream'], 'true');
-    expect(req.containsKey('input_fidelity'), isFalse);
-    expect(req.containsKey('mask'), isFalse, reason: 'no cut-out -> no mask');
-    expect(req['prompt'], contains('Replace ONLY the background'));
-    expect(req['prompt'], contains('MUST STAY ORIGINAL'));
-
-    final decoded = img.decodePng(
-      ShareServer.instance.framedFile('stream1').readAsBytesSync(),
-    )!;
-    expect([decoded.width, decoded.height], [1024, 1536]);
-    expect(ShareServer.instance.aiPendingFile('stream1').existsSync(), isFalse);
-  });
-
   testWidgets(
-    'mask is sent and identity lock keeps the original person pixels',
+    'Gemini: request format, final image (not the draft), framed file',
     (tester) async {
-      openaiMode = 'json';
-      openaiRequests.clear();
-      BoothSettings.instance.anthropicKey = '';
-      final job = await runJob(tester, 'mask1', withMask: true);
+      final job = await runJob(tester, 'gem1');
       expect(job.error, isNull);
+      expect(job.status, AiStatus.done);
+      expect(job.provider, 'gemini');
 
-      final req = openaiRequests.single;
-      expect(req['mask'], startsWith('<'));
+      final req = geminiRequests.single;
+      expect(req['_path'], '/v1beta/interactions');
+      expect((req['_headers'] as Map)['x-goog-api-key'], 'g-test');
       expect(
-        req['mask_size'],
-        '512x768',
-        reason: 'mask must match the uploaded photo size',
+        (req['_headers'] as Map)['api-revision'],
+        AiService.geminiApiRevision,
       );
-      expect(req['mask_center_alpha'], '255', reason: 'person = opaque = keep');
-      expect(
-        req['mask_corner_alpha'],
-        '0',
-        reason: 'background = transparent = edit',
-      );
+      expect(req['model'], 'gemini-nano-banana-3');
+      final input = req['input'] as List;
+      expect(input[0]['type'], 'text');
+      expect(input[0]['text'], contains('STYLE: Animated Feature'));
+      expect(input[0]['text'], contains('RECOGNISABLE'));
+      expect(input[1]['type'], 'image');
+      expect(input[1]['mime_type'], 'image/jpeg');
+      final sent = img.decodeJpg(base64Decode(input[1]['data'] as String))!;
+      expect(sent.width / sent.height, closeTo(3 / 4, 0.01));
+      expect(req['response_format'], {
+        'type': 'image',
+        'mime_type': 'image/jpeg',
+        'aspect_ratio': '3:4',
+        'image_size': '1K',
+      });
 
-      final out = img.decodeJpg(
-        File('${tmp.path}/mask1_ai.jpg').readAsBytesSync(),
+      // The saved AI image is the final (blue) one, not the thought draft.
+      final ai = img.decodeJpg(
+        File('${tmp.path}/gem1_ai.jpg').readAsBytesSync(),
       )!;
-      final center = out.getPixel(512, 900); // inside the person
-      final corner = out.getPixel(40, 40); // background
+      final p = ai.getPixel(100, 100);
+      expect(p.b, greaterThan(180));
+      expect(p.r, lessThan(80));
+
+      final framed = img.decodePng(
+        ShareServer.instance.framedFile('gem1').readAsBytesSync(),
+      )!;
+      expect(framed.width, 1080);
       expect(
-        center.r,
-        greaterThan(180),
-        reason: 'person keeps the original red',
+        framed.height,
+        greaterThan(1080 * 4 / 3),
+        reason: 'photo + banner',
       );
-      expect(center.b, lessThan(80));
-      expect(
-        corner.b,
-        greaterThan(180),
-        reason: 'background comes from the AI (blue)',
-      );
-      expect(corner.r, lessThan(80));
+      expect(ShareServer.instance.aiPendingFile('gem1').existsSync(), isFalse);
     },
   );
+
+  testWidgets('Gemini refusal (no image) fails with the reason', (
+    tester,
+  ) async {
+    geminiMode = 'text';
+    final job = await runJob(tester, 'gem2');
+    expect(job.status, AiStatus.failed);
+    expect(job.error, contains('can not edit this image'));
+    expect(geminiRequests.length, 1, reason: 'a refusal is not retried');
+    expect(ShareServer.instance.aiErrorFile('gem2').existsSync(), isTrue);
+  });
+
+  testWidgets('free-tier Gemini key: clear error, no pointless retry', (
+    tester,
+  ) async {
+    geminiMode = 'free';
+    final job = await runJob(tester, 'free1');
+    expect(job.status, AiStatus.failed);
+    expect(job.error, contains('Enable billing'));
+    expect(geminiRequests.length, 1);
+  });
+
+  testWidgets('Gemini server error: retried once, then OpenAI backup is used', (
+    tester,
+  ) async {
+    geminiMode = '500';
+    openaiMode = 'json';
+    BoothSettings.instance.openAiKey = 'sk-test';
+    final job = await runJob(tester, 'fb1');
+    expect(job.status, AiStatus.done);
+    expect(job.provider, 'openai');
+    expect(geminiRequests.length, 2);
+    expect(openaiRequests.length, 1);
+  });
+
+  testWidgets('OpenAI: streamed partials; outfit styles keep real faces', (
+    tester,
+  ) async {
+    BoothSettings.instance
+      ..aiProvider = 'openai'
+      ..openAiKey = 'sk-test';
+    final job = await runJob(tester, 'oa1', style: kOutfit);
+    expect(job.error, isNull);
+    expect(job.status, AiStatus.done);
+    expect(job.provider, 'openai');
+    expect(job.partials, 2);
+    expect(geminiRequests, isEmpty);
+    final req = openaiRequests.single;
+    expect(req['auth'], 'Bearer sk-test');
+    expect(req['size'], '1024x1536');
+    expect(req['stream'], 'true');
+    expect(req.containsKey('mask'), isFalse);
+    expect(req['prompt'], contains('KEEP EVERY PERSON REAL'));
+    expect(req['prompt'], contains(kOutfit.name));
+  });
+
+  testWidgets('Cloudflare FLUX: multipart request, image from result', (
+    tester,
+  ) async {
+    BoothSettings.instance
+      ..aiProvider = 'cloudflare'
+      ..cfAccountId = 'acc123'
+      ..cfToken = 'cf-test';
+    final job = await runJob(tester, 'cf1');
+    expect(job.status, AiStatus.done, reason: job.error);
+    expect(job.provider, 'cloudflare');
+    final req = cfRequests.single;
+    expect(
+      req['_path'],
+      '/client/v4/accounts/acc123/ai/run/@cf/black-forest-labs/flux-2-klein-4b',
+    );
+    expect(req['auth'], 'Bearer cf-test');
+    expect(req['width'], '768');
+    expect(req['height'], '1024');
+    expect(req['input_image_0'], startsWith('<'));
+    expect(req.containsKey('input_image_1'), isFalse, reason: 'no template');
+    expect(req['prompt'], contains('STYLE: Animated Feature'));
+    final ai = img.decodeJpg(File('${tmp.path}/cf1_ai.jpg').readAsBytesSync())!;
+    expect(ai.getPixel(10, 10).g, lessThan(60), reason: 'magenta mock image');
+  });
+
+  testWidgets('Gemini free tier falls back to Cloudflare', (tester) async {
+    geminiMode = 'free';
+    BoothSettings.instance
+      ..cfAccountId = 'acc123'
+      ..cfToken = 'cf-test';
+    expect(BoothSettings.instance.providerOrder, ['gemini', 'cloudflare']);
+    final job = await runJob(tester, 'cf2');
+    expect(job.status, AiStatus.done, reason: job.error);
+    expect(job.provider, 'cloudflare');
+  });
+
+  testWidgets('OpenAI 4xx error is reported and not retried', (tester) async {
+    BoothSettings.instance
+      ..aiProvider = 'openai'
+      ..openAiKey = 'sk-test'
+      ..geminiKey = '';
+    openaiMode = 'error';
+    final job = await runJob(tester, 'err1');
+    expect(job.status, AiStatus.failed);
+    expect(job.error, contains('Invalid model'));
+    expect(openaiRequests.length, 1);
+    expect(ShareServer.instance.framedFile('err1').existsSync(), isFalse);
+  });
 
   testWidgets('failed Claude check regenerates once, then passes', (
     tester,
   ) async {
-    openaiMode = 'json';
-    openaiRequests.clear();
-    claudeRequests.clear();
-    BoothSettings.instance
-      ..anthropicKey = 'sk-ant-test'
-      ..aiQualityCheck = true;
+    BoothSettings.instance.anthropicKey = 'sk-ant-test';
     claudeVerdicts = [false, true];
-    final job = await runJob(tester, 'qc1', withMask: true);
-
+    final job = await runJob(tester, 'qc1');
     expect(job.status, AiStatus.done);
     expect(
-      openaiRequests.length,
+      geminiRequests.length,
       2,
       reason: 'one regeneration after a failed check',
     );
@@ -300,37 +490,172 @@ void main() {
     expect(c['output_config']['format']['type'], 'json_schema');
     expect(c['fallbacks'], 'default');
     expect((c['_headers'] as Map)['anthropic-version'], '2026-10-21');
-    expect((c['_headers'] as Map)['x-api-key'], 'sk-ant-test');
     final content = (c['messages'] as List).first['content'] as List;
     expect(content.where((b) => b['type'] == 'image').length, 2);
+    expect(content.last['text'], contains('Animated Feature'));
+    expect(content.last['text'], contains('recognisable'));
   });
 
   testWidgets('Claude outage does not block the booth', (tester) async {
-    openaiMode = 'json';
-    openaiRequests.clear();
     BoothSettings.instance.anthropicKey = 'sk-ant-test';
     claudeVerdicts = []; // mock returns 500
     final job = await runJob(tester, 'qc2');
     expect(job.status, AiStatus.done);
     expect(job.qc!.skipped, isTrue);
     expect(
-      openaiRequests.length,
+      geminiRequests.length,
       1,
       reason: 'skipped check must not regenerate',
     );
-    expect(ShareServer.instance.framedFile('qc2').existsSync(), isTrue);
   });
 
-  testWidgets('OpenAI error is reported and not retried', (tester) async {
-    openaiMode = 'error';
-    openaiRequests.clear();
-    BoothSettings.instance.anthropicKey = '';
-    final job = await runJob(tester, 'err1');
-    expect(job.status, AiStatus.failed);
-    expect(job.error, contains('Invalid model'));
-    expect(openaiRequests.length, 1, reason: '4xx errors must not be retried');
-    expect(ShareServer.instance.aiErrorFile('err1').existsSync(), isTrue);
-    expect(ShareServer.instance.framedFile('err1').existsSync(), isFalse);
+  group('template reference images', () {
+    late Directory refs;
+    setUp(() async {
+      refs = await Directory.systemTemp.createTemp('booth_refs');
+      // Big landscape reference for a built-in style + one custom template.
+      File('${refs.path}/animated_feature.jpg').writeAsBytesSync(
+        img.encodeJpg(
+          img.Image(width: 2000, height: 1500)
+            ..clear(img.ColorRgb8(255, 255, 0)),
+        ),
+      );
+      File('${refs.path}/company_mascot.png').writeAsBytesSync(
+        img.encodePng(
+          img.Image(width: 600, height: 800)..clear(img.ColorRgb8(0, 255, 255)),
+        ),
+      );
+      File('${refs.path}/notes.txt').writeAsStringSync('ignored');
+      await StyleRefs.instance.scanDirectory(refs);
+    });
+    tearDown(() async {
+      await StyleRefs.instance.scanDirectory(Directory('${refs.path}/none'));
+      await refs.delete(recursive: true);
+    });
+
+    test('folder pictures: built-in references + new event specials', () {
+      final r = StyleRefs.instance;
+      expect(r.has('animated_feature'), isTrue);
+      expect(r.has('viking'), isFalse);
+      expect(r.customStyles.map((s) => s.name), ['Company Mascot']);
+      expect(r.customStyles.single.category, StyleCategory.special);
+      expect(r.allStyles.length, kAiStyles.length + 1);
+    });
+
+    testWidgets('Cloudflare gets the template as input_image_1', (
+      tester,
+    ) async {
+      BoothSettings.instance
+        ..aiProvider = 'cloudflare'
+        ..cfAccountId = 'acc123'
+        ..cfToken = 'cf-test';
+      final job = await runJob(tester, 'ref4');
+      expect(job.status, AiStatus.done, reason: job.error);
+      final req = cfRequests.single;
+      expect(req['input_image_0'], startsWith('<'));
+      expect(req['input_image_1'], startsWith('<'));
+      expect(req['prompt'], contains('Image 2 is the TEMPLATE REFERENCE'));
+    });
+
+    testWidgets('Gemini gets guest photo + template as image 1 and 2', (
+      tester,
+    ) async {
+      final job = await runJob(tester, 'ref1');
+      expect(job.status, AiStatus.done, reason: job.error);
+      final input = geminiRequests.single['input'] as List;
+      expect(input.length, 3);
+      expect(input[0]['text'], contains('Image 2 is the TEMPLATE REFERENCE'));
+      final guest = img.decodeJpg(base64Decode(input[1]['data'] as String))!;
+      final ref = img.decodeJpg(base64Decode(input[2]['data'] as String))!;
+      expect(
+        guest.getPixel(10, 10).r,
+        closeTo(128, 10),
+        reason: 'image 1 = guest',
+      );
+      expect(
+        ref.getPixel(10, 10).b,
+        lessThan(60),
+        reason: 'image 2 = yellow template',
+      );
+      expect(
+        [ref.width, ref.height],
+        [1024, 768],
+        reason: 'downscaled, aspect kept',
+      );
+    });
+
+    testWidgets('event special works on OpenAI with two image[] parts', (
+      tester,
+    ) async {
+      BoothSettings.instance
+        ..aiProvider = 'openai'
+        ..openAiKey = 'sk-test';
+      openaiMode = 'json';
+      final special = StyleRefs.instance.customStyles.single;
+      final job = await runJob(tester, 'ref2', style: special);
+      expect(job.status, AiStatus.done, reason: job.error);
+      final req = openaiRequests.single;
+      expect(req['image_count'], '2');
+      expect(req.containsKey('image[]'), isTrue);
+      expect(req['prompt'], contains('STYLE: Company Mascot'));
+      expect(req['prompt'], contains('TEMPLATE REFERENCE'));
+    });
+
+    testWidgets('Claude also sees the template (3 images)', (tester) async {
+      BoothSettings.instance.anthropicKey = 'sk-ant-test';
+      claudeVerdicts = [true];
+      final job = await runJob(tester, 'ref3');
+      expect(job.status, AiStatus.done);
+      final content =
+          (claudeRequests.single['messages'] as List).first['content'] as List;
+      expect(content.where((b) => b['type'] == 'image').length, 3);
+      expect(
+        content.last['text'],
+        contains('Image 3 is the TEMPLATE REFERENCE'),
+      );
+    });
+  });
+
+  test('geminiImageFrom also understands the generateContent format', () {
+    final b64 = base64Encode([1, 2, 3]);
+    expect(
+      AiService.geminiImageFrom({
+        'candidates': [
+          {
+            'content': {
+              'parts': [
+                {'text': 'ok'},
+                {
+                  'inlineData': {'mimeType': 'image/png', 'data': b64},
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      [1, 2, 3],
+    );
+    expect(AiService.geminiImageFrom({'steps': []}), isNull);
+  });
+
+  test('every style has a unique id and a complete prompt', () {
+    final ids = kAiStyles.map((s) => s.id).toSet();
+    expect(ids.length, kAiStyles.length);
+    for (final c in StyleCategory.values.where(
+      (c) => c != StyleCategory.special,
+    )) {
+      expect(
+        kAiStyles.where((s) => s.category == c),
+        isNotEmpty,
+        reason: c.label,
+      );
+    }
+    for (final s in kAiStyles) {
+      final p = buildStylePrompt(s, BoothSettings.instance);
+      expect(p, contains('STYLE: ${s.name}'));
+      expect(p, contains(BoothSettings.instance.eventName));
+      expect(p, contains('No text'));
+    }
   });
 }
 

@@ -4,12 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-import 'screens/attract_screen.dart';
+import 'screens/home_screen.dart';
 import 'services/camera_service.dart';
-import 'services/gesture_service.dart';
 import 'services/idle.dart';
 import 'services/settings.dart';
 import 'services/share_server.dart';
+import 'styles/style_refs.dart';
 import 'ui/hud.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -24,7 +24,7 @@ Future<void> main() async {
 
   await BoothSettings.instance.load();
   await ShareServer.instance.start();
-  GestureService.instance.attach();
+  await StyleRefs.instance.init();
 
   runApp(const PhotoBoothApp());
 }
@@ -98,7 +98,7 @@ class _PhotoBoothAppState extends State<PhotoBoothApp>
         onPointerDown: (_) => _resetIdle(),
         child: _DesignScale(child: child!),
       ),
-      home: const AttractScreen(),
+      home: const HomeScreen(),
     );
   }
 }

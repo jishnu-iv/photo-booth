@@ -39,9 +39,7 @@ dependencies:
   wakelock_plus: ^1.7.0
   path_provider: ^2.1.6
   shared_preferences: ^2.5.6
-  google_mlkit_selfie_segmentation: ^0.11.0
   image: ^4.13.1
-  google_mlkit_pose_detection: ^0.15.0
 
 dev_dependencies:
   flutter_test:
@@ -64,6 +62,11 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # Template reference images, one per style: assets/styles/<style id>.jpg
+  # (extra pictures become "Event Specials"). See assets/styles/README.txt.
+  assets:
+    - assets/styles/
 
   # Futuristic UI fonts (SIL Open Font License, see assets/fonts/OFL-*.txt).
   # Bundled so they work offline at the event.

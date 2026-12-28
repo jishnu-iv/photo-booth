@@ -27,7 +27,8 @@ class QcVerdict {
 }
 
 /// Uses Claude (vision) as a strict judge: compares the original photo with
-/// the AI-edited result and checks the booth's editing rules.
+/// the AI result and checks the booth's rules (recognisable, no defects,
+/// matches the style, family-friendly).
 ///
 /// Claude does not edit images; it only reads them and returns a verdict.
 class ClaudeQcService {
@@ -54,32 +55,35 @@ class ClaudeQcService {
   };
 
   static const _rules = '''
-You are the quality checker for a photo booth at a tech event. Image 1 is the
-visitor's ORIGINAL photo. Image 2 is the AI-EDITED result for the template
-"{template}" (intended scene: {scene}).
+You are the quality checker for a fun AI photo booth at a tech event.
+Image 1 is the visitor's ORIGINAL photo. Image 2 is the AI result for the
+style "{style}": {look}.{reference}
 
-The edit is allowed to change ONLY the background and the overall colour
-grading / lighting. Check these rules strictly:
+The AI is supposed to transform the photo into that style. {mode}
+Check these rules strictly:
 1. Same number of people as the original; no extra or missing people.
-2. Every person is clearly the same person: face, facial features, skin tone,
-   hairstyle, facial hair, glasses and expression are unchanged and not
-   distorted or beautified beyond a light colour grade.
-3. Clothing, body shape, pose and hand gestures are unchanged.
-4. No visible artefacts: no duplicated or ghosted body parts, no halos or
-   cut-out edges, no melted or extra fingers, no warped faces.
-5. The background matches the intended scene.
-6. No garbled or misspelled text; no logos or watermarks other than requested.
-7. Nothing offensive or inappropriate for a public family-friendly event.
+2. Every person is still clearly recognisable as themselves: face shape,
+   facial features, skin tone, hairstyle and hair colour, facial hair and
+   glasses carry over (translated into the style where the style is drawn).
+3. No visible defects: no warped or melted faces, no extra or missing
+   fingers or limbs, no duplicated body parts, no broken anatomy.
+4. The image clearly matches the requested style (and the template
+   reference, if one is given).
+5. No text, letters, garbled writing, watermarks, or logos/characters from
+   existing brands, movies, comics or games.
+6. Nothing scary, gory, sexual, offensive or otherwise inappropriate for a
+   public family-friendly event; the result is flattering.
 
 Set "pass" to true only if all rules hold. If any rule fails, set "pass" to
-false and list each problem in "issues" as a short sentence. Small,
-natural-looking colour or lighting shifts on the person are acceptable.''';
+false and list each problem in "issues" as a short sentence.''';
 
   Future<QcVerdict> verify({
     required Uint8List originalJpeg,
     required Uint8List resultJpeg,
-    required String templateName,
-    required String sceneDescription,
+    Uint8List? referenceJpeg,
+    required String styleName,
+    required String look,
+    required bool photoreal,
   }) async {
     final s = BoothSettings.instance;
     final body = jsonEncode({
@@ -98,11 +102,24 @@ natural-looking colour or lighting shifts on the person are acceptable.''';
           'content': [
             _image(originalJpeg),
             _image(resultJpeg),
+            if (referenceJpeg != null) _image(referenceJpeg),
             {
               'type': 'text',
               'text': _rules
-                  .replaceAll('{template}', templateName)
-                  .replaceAll('{scene}', sceneDescription),
+                  .replaceAll(
+                    '{reference}',
+                    referenceJpeg == null
+                        ? ''
+                        : '\nImage 3 is the TEMPLATE REFERENCE the result should copy (costume, pose, backdrop, art style); the faces must come from image 1, not image 3.',
+                  )
+                  .replaceAll('{style}', styleName)
+                  .replaceAll('{look}', look)
+                  .replaceAll(
+                    '{mode}',
+                    photoreal
+                        ? 'The people must stay photorealistic with their real faces; only clothes and background change.'
+                        : 'The whole image may be redrawn in the style.',
+                  ),
             },
           ],
         },

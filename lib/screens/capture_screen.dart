@@ -1,132 +1,82 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/camera_service.dart';
-import '../services/gesture_service.dart';
-import '../services/segmentation_service.dart';
 import '../services/settings.dart';
-import '../ui/hand_controls.dart';
+import '../styles/ai_styles.dart';
 import '../ui/hud.dart';
 import '../widgets.dart';
-import 'template_screen.dart';
+import 'ai_result_screen.dart';
 
-enum _Stage { ready, countdown, capturing, review }
+enum _Stage { waiting, countdown, capturing, review }
 
+/// Live camera -> automatic countdown -> photo -> short review that moves on
+/// to the AI by itself (with a Retake button).
 class CaptureScreen extends StatefulWidget {
-  const CaptureScreen({super.key});
+  const CaptureScreen({super.key, required this.style});
+  final AiStyle style;
 
   @override
   State<CaptureScreen> createState() => _CaptureScreenState();
 }
 
-class _CaptureScreenState extends State<CaptureScreen> {
-  _Stage _stage = _Stage.ready;
+class _CaptureScreenState extends State<CaptureScreen>
+    with SingleTickerProviderStateMixin {
+  /// How long the review screen waits before starting the AI.
+  static const _reviewSeconds = 5;
+
+  _Stage _stage = _Stage.waiting;
   int _count = 0;
   bool _flash = false;
   File? _photo;
   ImageProvider? _photoImage;
-  Future<ui.Image?>? _cutout;
   Timer? _timer;
   String? _error;
 
-  /// Raise-hand trigger only "arms" once the hand has been down, so a visitor
-  /// who waved to get here doesn't start the countdown by accident.
-  bool _armed = false;
-  DateTime _readySince = DateTime.now();
-  bool _gesturesPaused = false;
-
-  /// Hand mode (👍 continue / 👎 retake) while reviewing the photo.
-  bool _reviewHands = false;
-  StreamSubscription<void>? _upSub, _downSub;
+  late final _review =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(seconds: _reviewSeconds),
+      )..addStatusListener((s) {
+        if (s == AnimationStatus.completed) _transform();
+      });
 
   @override
   void initState() {
     super.initState();
+    CameraService.instance.addListener(_maybeStart);
     CameraService.instance.init();
-    GestureService.instance.addListener(_onGesture);
-    _upSub = GestureService.instance.thumbsUp.listen((_) {
-      if (_reviewActive) _continue();
-    });
-    _downSub = GestureService.instance.thumbsDown.listen((_) {
-      if (_reviewActive) _retake();
-    });
-  }
-
-  bool get _reviewActive =>
-      _reviewHands &&
-      mounted &&
-      _stage == _Stage.review &&
-      (ModalRoute.of(context)?.isCurrent ?? false);
-
-  void _reviewHandsOn() {
-    if (_reviewHands || !GestureService.instance.enabled) return;
-    _reviewHands = true;
-    _resumeGestures();
-    GestureService.instance.startHandMode();
-  }
-
-  /// [pause] keeps frame analysis stopped afterwards (e.g. the template
-  /// screen takes over and turns it back on itself).
-  void _reviewHandsOff({bool pause = false}) {
-    if (_reviewHands) {
-      _reviewHands = false;
-      GestureService.instance.stopHandMode();
-    }
-    if (pause && !_gesturesPaused) {
-      _gesturesPaused = true;
-      GestureService.instance.pause();
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeStart());
   }
 
   @override
   void dispose() {
     _timer?.cancel();
-    GestureService.instance.removeListener(_onGesture);
-    _upSub?.cancel();
-    _downSub?.cancel();
-    _reviewHandsOff();
-    _resumeGestures();
+    _review.dispose();
+    CameraService.instance.removeListener(_maybeStart);
     super.dispose();
   }
 
-  void _onGesture() {
-    if (_stage != _Stage.ready || !mounted) return;
-    final g = GestureService.instance.tracker;
-    if (!_armed) {
-      final settled =
-          DateTime.now().difference(_readySince).inMilliseconds > 800;
-      if (settled && !g.handRaised) setState(() => _armed = true);
-    } else if (g.raiseProgress >= 1) {
-      _startCountdown();
-    }
-  }
-
-  void _resumeGestures() {
-    if (_gesturesPaused) {
-      _gesturesPaused = false;
-      GestureService.instance.resume();
-    }
-  }
-
-  void _backToReady() {
-    _resumeGestures();
-    _armed = false;
-    _readySince = DateTime.now();
+  /// Starts the countdown as soon as the camera is ready.
+  void _maybeStart() {
+    if (!mounted || _stage != _Stage.waiting || _error != null) return;
+    if (!CameraService.instance.isReady) return;
+    _startCountdown();
   }
 
   void _startCountdown() {
-    if (!CameraService.instance.isReady) return;
-    _armed = false;
+    if (!mounted) return;
     setState(() {
       _stage = _Stage.countdown;
       _count = BoothSettings.instance.countdownSeconds;
       _error = null;
     });
+    _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
       if (_count <= 1) {
         t.cancel();
         _capture();
@@ -143,16 +93,9 @@ class _CaptureScreenState extends State<CaptureScreen> {
     });
     SystemSound.play(SystemSoundType.click);
     try {
-      // Stop frame analysis while the full-resolution photo is taken.
-      if (!_gesturesPaused) {
-        _gesturesPaused = true;
-        await GestureService.instance.pause();
-      }
       final x = await CameraService.instance.takePicture();
       final file = File(x.path);
       final image = BoothPhoto.provider(file);
-      // Start background removal right away, while the visitor reviews.
-      _cutout = SegmentationService.instance.cutout(file);
       if (!mounted) return;
       await precacheImage(image, context);
       if (!mounted) return;
@@ -162,52 +105,44 @@ class _CaptureScreenState extends State<CaptureScreen> {
         _stage = _Stage.review;
         _flash = false;
       });
-      _reviewHandsOn();
+      _review.forward(from: 0);
     } catch (e) {
       if (!mounted) return;
-      _backToReady();
       setState(() {
         _error = 'Could not take photo: $e';
-        _stage = _Stage.ready;
+        _stage = _Stage.waiting;
         _flash = false;
       });
     }
   }
 
   void _retake() {
-    _reviewHandsOff();
-    _cutout?.then((img) => img?.dispose());
-    _cutout = null;
-    _backToReady();
+    _review.stop();
     setState(() {
       _photo = null;
       _photoImage = null;
-      _stage = _Stage.ready;
     });
+    _startCountdown();
   }
 
-  Future<void> _continue() async {
-    _reviewHandsOff(pause: true);
-    final result = await Navigator.of(context).push(
+  void _transform() {
+    if (_photo == null || !mounted) return;
+    _review.stop();
+    Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => TemplateScreen(
+        builder: (_) => AiResultScreen(
+          style: widget.style,
           photo: _photo!,
           image: _photoImage!,
-          cutout: _cutout!,
         ),
       ),
     );
-    if (!mounted || _stage != _Stage.review) return;
-    if (result == kRetake) {
-      _retake(); // 👎 on the style screen
-    } else {
-      _reviewHandsOn();
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     final review = _stage == _Stage.review && _photoImage != null;
+    final st = widget.style;
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
@@ -216,11 +151,10 @@ class _CaptureScreenState extends State<CaptureScreen> {
             BoothPhoto(image: _photoImage!)
           else
             const BoothCameraView(),
-          // Viewfinder overlay
           HudFrame(
             key: ValueKey(review),
             color: review ? Hud.green : Hud.cyan,
-            scan: _stage == _Stage.ready,
+            scan: _stage == _Stage.countdown,
             inset: 20,
             length: 70,
           ),
@@ -236,7 +170,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
                     tween: Tween(begin: 0, end: 1),
                     duration: const Duration(milliseconds: 950),
                     builder: (_, v, _) => ReactorRing(
-                      size: 420,
+                      size: 400,
                       progress: v,
                       child: Transform.scale(
                         scale:
@@ -259,8 +193,8 @@ class _CaptureScreenState extends State<CaptureScreen> {
                   ),
                   const SizedBox(height: 20),
                   Text(
-                    _count == 1 ? 'SMILE!' : 'GET READY',
-                    style: Hud.display(36, glowColor: Hud.magenta, spacing: 8),
+                    _count == 1 ? 'SMILE!' : 'STRIKE A POSE',
+                    style: Hud.display(36, glowColor: Hud.magenta, spacing: 6),
                   ),
                 ],
               ),
@@ -277,34 +211,45 @@ class _CaptureScreenState extends State<CaptureScreen> {
           if (_stage == _Stage.capturing && !_flash)
             const Center(child: CircularProgressIndicator()),
 
-          // Top bar
+          // Top bar: close + chosen style
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(36, 36, 40, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
+              padding: const EdgeInsets.fromLTRB(36, 36, 36, 0),
+              child: Row(
                 children: [
-                  Row(
-                    children: [
-                      HudIconButton(
-                        icon: Icons.close,
-                        onTap: () => Navigator.of(context).pop(),
-                      ),
-                      const Spacer(),
-                      review
-                          ? const HudTag('Capture OK', color: Hud.green)
-                          : const HudTag(
-                              'Live feed',
-                              color: Hud.magenta,
-                              blink: true,
-                            ),
-                    ],
+                  HudIconButton(
+                    icon: Icons.close,
+                    onTap: () => Navigator.of(context).pop(),
                   ),
-                  if (_stage == _Stage.ready &&
-                      GestureService.instance.enabled) ...[
-                    const SizedBox(height: 20),
-                    const BodyScanner(width: 100),
-                  ],
+                  const Spacer(),
+                  Flexible(
+                    child: HudPanel(
+                      color: st.colors.last,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(st.icon, size: 30, color: Colors.white),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                st.name.toUpperCase(),
+                                style: Hud.display(
+                                  18,
+                                  glowColor: st.colors.last,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -314,10 +259,10 @@ class _CaptureScreenState extends State<CaptureScreen> {
           Positioned(
             left: 0,
             right: 0,
-            bottom: 80,
+            bottom: 70,
             child: Column(
               children: [
-                if (_error != null)
+                if (_error != null) ...[
                   Padding(
                     padding: const EdgeInsets.all(16),
                     child: Text(
@@ -326,32 +271,37 @@ class _CaptureScreenState extends State<CaptureScreen> {
                       style: Hud.label(22, color: Colors.redAccent),
                     ),
                   ),
-                if (_stage == _Stage.ready) _RaiseHandHint(armed: _armed),
-                if (_stage == _Stage.ready)
-                  ListenableBuilder(
-                    listenable: CameraService.instance,
-                    builder: (_, _) => BigButton(
-                      icon: Icons.camera_alt,
-                      label: 'Ready? Start!',
-                      onTap: CameraService.instance.isReady
-                          ? _startCountdown
-                          : null,
-                    ),
+                  BigButton(
+                    icon: Icons.camera_alt,
+                    label: 'Try again',
+                    onTap: _startCountdown,
                   ),
-                if (_stage == _Stage.review &&
-                    GestureService.instance.enabled) ...[
-                  const HandHoldRing(),
-                  const SizedBox(height: 16),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 40),
-                    child: HandHint(
-                      actions: '👍 CHOOSE STYLE · 👎 RETAKE',
-                      upLabel: 'CONTINUE',
-                    ),
-                  ),
-                  const SizedBox(height: 20),
                 ],
-                if (_stage == _Stage.review)
+                if (_stage == _Stage.waiting && _error == null)
+                  HudPanel(
+                    child: Text(
+                      'STARTING CAMERA…',
+                      style: Hud.display(20, glowColor: Hud.cyan),
+                    ),
+                  ),
+                if (review) ...[
+                  HudPanel(
+                    color: Hud.green,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 22,
+                      vertical: 12,
+                    ),
+                    child: Text(
+                      'LOOKING GOOD? THE MAGIC STARTS IN A MOMENT…',
+                      style: Hud.label(
+                        20,
+                        color: Hud.green,
+                        weight: FontWeight.w700,
+                        spacing: 1.5,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 22),
                   Wrap(
                     spacing: 24,
                     runSpacing: 16,
@@ -363,79 +313,41 @@ class _CaptureScreenState extends State<CaptureScreen> {
                         secondary: true,
                         onTap: _retake,
                       ),
-                      BigButton(
-                        icon: Icons.auto_awesome,
-                        label: 'Choose style',
-                        onTap: _continue,
+                      Stack(
+                        alignment: Alignment.bottomCenter,
+                        children: [
+                          BigButton(
+                            icon: Icons.auto_awesome,
+                            label: 'Make magic',
+                            onTap: _transform,
+                          ),
+                          // Auto-continue progress
+                          Positioned(
+                            left: 14,
+                            right: 14,
+                            bottom: 6,
+                            child: IgnorePointer(
+                              child: AnimatedBuilder(
+                                animation: _review,
+                                builder: (_, _) => LinearProgressIndicator(
+                                  value: _review.value,
+                                  minHeight: 4,
+                                  color: Colors.white,
+                                  backgroundColor: Colors.white24,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
+                ],
               ],
             ),
           ),
         ],
       ),
-    );
-  }
-}
-
-/// "Raise your hand" prompt with a ring that fills while the hand is held up.
-class _RaiseHandHint extends StatelessWidget {
-  const _RaiseHandHint({required this.armed});
-  final bool armed;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: GestureService.instance,
-      builder: (context, _) {
-        final g = GestureService.instance;
-        if (!g.enabled) return const SizedBox.shrink();
-        final t = g.tracker;
-        final progress = armed ? t.raiseProgress : 0.0;
-        final String text;
-        var color = Hud.cyan;
-        if (!t.personPresent) {
-          text = 'Step into the frame';
-        } else if (!armed) {
-          text = 'Get ready…';
-        } else if (progress > 0) {
-          text = 'Hold it…';
-          color = Hud.green;
-        } else {
-          text = 'Raise your hand ✋ to take the photo';
-          color = Hud.green;
-        }
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 28),
-          child: Column(
-            children: [
-              ReactorRing(
-                size: 170,
-                progress: progress,
-                accent: Hud.green,
-                child: AnimatedScale(
-                  scale: progress > 0 ? 1.15 : 1,
-                  duration: const Duration(milliseconds: 200),
-                  child: const Text('✋', style: TextStyle(fontSize: 64)),
-                ),
-              ),
-              const SizedBox(height: 12),
-              HudPanel(
-                color: color,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 28,
-                  vertical: 12,
-                ),
-                child: Text(
-                  text,
-                  style: Hud.label(28, weight: FontWeight.w700),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

@@ -1,31 +1,27 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import '../services/ai_service.dart';
 import '../services/idle.dart';
 import '../services/share_server.dart';
+import '../styles/ai_styles.dart';
 import '../ui/hud.dart';
+import '../ui/qr_panel.dart';
 import '../widgets.dart';
-import 'result_screen.dart';
+import 'capture_screen.dart';
 
-/// Starts an AI generation and shows it appearing live (streamed partial
-/// images). The QR code is shown immediately: the phone page updates itself,
-/// so the visitor can leave before the AI is done.
+/// Runs the AI transformation, shows progress, then the framed result with a
+/// QR code to download it. On failure: error + retake.
 class AiResultScreen extends StatefulWidget {
   const AiResultScreen({
     super.key,
     required this.style,
-    this.cutout,
     required this.photo,
     required this.image,
   });
-  final AiScene style;
-
-  /// Person mask from on-device segmentation (keeps the person original).
-  final ui.Image? cutout;
+  final AiStyle style;
   final File photo;
   final ImageProvider image;
 
@@ -35,9 +31,10 @@ class AiResultScreen extends StatefulWidget {
 
 class _AiResultScreenState extends State<AiResultScreen> {
   static const _messages = [
-    'Warming up the GPUs…',
-    'Studying your best angle…',
+    'Scanning your best angle…',
+    'Choosing the perfect look…',
     'Mixing pixels and magic…',
+    'Painting the details…',
     'Adding the finishing touches…',
     'Almost there…',
   ];
@@ -61,12 +58,7 @@ class _AiResultScreenState extends State<AiResultScreen> {
     final server = ShareServer.instance;
     await widget.photo.copy(server.originalFile(_id).path);
     await server.refreshIp();
-    final job = AiService.instance.start(
-      _id,
-      widget.photo,
-      widget.style,
-      cutout: widget.cutout,
-    );
+    final job = AiService.instance.start(_id, widget.photo, widget.style);
     job.addListener(_onJob);
     idleHolds++;
     _holding = true;
@@ -95,6 +87,12 @@ class _AiResultScreenState extends State<AiResultScreen> {
     super.dispose();
   }
 
+  void _retake() => Navigator.of(context).pushReplacement(
+    MaterialPageRoute(builder: (_) => CaptureScreen(style: widget.style)),
+  );
+
+  void _home() => Navigator.of(context).popUntil((r) => r.isFirst);
+
   @override
   Widget build(BuildContext context) {
     final job = _job;
@@ -104,119 +102,55 @@ class _AiResultScreenState extends State<AiResultScreen> {
     final secs = job == null
         ? 0
         : DateTime.now().difference(job.started).inSeconds;
-    final accent = failed ? Colors.redAccent : (done ? Hud.cyan : Hud.magenta);
+    final st = widget.style;
+    final accent = failed
+        ? Colors.redAccent
+        : (done ? Hud.green : st.colors.last);
 
     return Scaffold(
       body: HudBackground(
         child: SafeArea(
           child: Column(
             children: [
-              const SizedBox(height: 28),
+              const SizedBox(height: 26),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 32),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
                     done
-                        ? 'IMAGE READY'
-                        : (failed
-                              ? 'GENERATION FAILED'
-                              : widget.style.name.toUpperCase()),
-                    style: Hud.display(38, glowColor: accent),
+                        ? 'TA-DA! ✨'
+                        : failed
+                        ? 'OOPS!'
+                        : st.name.toUpperCase(),
+                    style: Hud.display(40, glowColor: accent),
                   ),
                 ),
               ),
               const SizedBox(height: 10),
               done
-                  ? const HudTag('Render complete', color: Hud.green)
+                  ? const HudTag('Your photo is ready', color: Hud.green)
                   : failed
-                  ? const HudTag('Error', color: Colors.redAccent)
+                  ? const HudTag(
+                      'Something went wrong',
+                      color: Colors.redAccent,
+                    )
                   : HudTag(
-                      'AI generating · ${secs}s',
+                      '${_statusText(job)} · ${secs}s',
                       color: Hud.magenta,
                       blink: true,
                     ),
               Expanded(
-                flex: 5,
                 child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Center(
-                    child: AspectRatio(
-                      aspectRatio: 2 / 3,
-                      child: Container(
-                        decoration: ShapeDecoration(
-                          color: Colors.black,
-                          shape: Hud.shape(cut: 28),
-                          shadows: [
-                            BoxShadow(
-                              color: accent.withValues(alpha: 0.45),
-                              blurRadius: 32,
-                            ),
-                          ],
-                        ),
-                        foregroundDecoration: ShapeDecoration(
-                          shape: Hud.shape(
-                            cut: 28,
-                            side: accent.withValues(alpha: 0.9),
-                            width: 3,
-                          ),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: _mainView(job, failed, secs),
-                      ),
-                    ),
-                  ),
+                  padding: const EdgeInsets.fromLTRB(36, 20, 36, 16),
+                  child: done
+                      ? _result(job!)
+                      : failed
+                      ? _failure(job!)
+                      : _working(job, secs),
                 ),
               ),
-              Expanded(
-                flex: 2,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 32),
-                  child: Row(
-                    children: [
-                      Expanded(child: OriginalPanel(image: widget.image)),
-                      const SizedBox(width: 24),
-                      Expanded(
-                        child: HudPanel(
-                          color: Hud.magenta,
-                          padding: const EdgeInsets.all(14),
-                          child: _qrBox(done),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
-                child: Text(
-                  'Your photo is sent to OpenAI to create the AI image.',
-                  style: Hud.label(16, color: Colors.white38),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 14, 24, 32),
-                child: Wrap(
-                  spacing: 20,
-                  runSpacing: 12,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    if (failed)
-                      BigButton(
-                        icon: Icons.style,
-                        label: 'Try a template',
-                        secondary: true,
-                        onTap: () => Navigator.of(context).pop(),
-                      ),
-                    BigButton(
-                      icon: Icons.done_all,
-                      label: 'Done',
-                      onTap: () =>
-                          Navigator.of(context).popUntil((r) => r.isFirst),
-                    ),
-                  ],
-                ),
-              ),
+              _bottom(done, failed),
             ],
           ),
         ),
@@ -224,119 +158,76 @@ class _AiResultScreenState extends State<AiResultScreen> {
     );
   }
 
-  Widget _mainView(AiJob? job, bool failed, int secs) {
-    final ui.Image? preview = job?.preview;
-    if (failed) {
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          Opacity(opacity: 0.3, child: BoothPhoto(image: widget.image)),
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(28),
-              child: Text(
-                'The AI image could not be created.\n\n${job?.error ?? ''}',
-                textAlign: TextAlign.center,
-                style: Hud.label(24, weight: FontWeight.w700),
-              ),
-            ),
-          ),
-        ],
-      );
-    }
-    if (preview != null) {
-      // Partial images arrive blurry and sharpen; final image replaces them.
-      final badge = switch (job?.status) {
-        AiStatus.checking => 'Quality check',
-        AiStatus.generating when (job?.attempts ?? 1) > 1 => 'Improving result',
-        AiStatus.generating || AiStatus.uploading => 'Rendering',
-        _ => null,
-      };
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          _previewImage(preview),
-          if (badge != null) ...[
-            const HudFrame(color: Hud.magenta, inset: 14, length: 40),
-            Positioned(
-              top: 28,
-              left: 28,
-              child: HudPanel(
-                color: Hud.magenta,
-                cut: 10,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                child: HudTag(badge, color: Hud.magenta, blink: true),
-              ),
-            ),
-          ],
-        ],
-      );
-    }
-    return _waiting(secs);
-  }
+  String _statusText(AiJob? job) => switch (job?.status) {
+    AiStatus.checking => 'Quality check',
+    AiStatus.generating when (job?.attempts ?? 1) > 1 => 'Improving result',
+    _ => 'AI is creating',
+  };
 
-  Widget _previewImage(ui.Image preview) {
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 600),
-      child: RawImage(
-        key: ValueKey(preview),
-        image: preview,
-        fit: BoxFit.cover,
-        width: double.infinity,
-        height: double.infinity,
-      ),
-    );
-  }
-
-  /// Waiting for the first partial image: blurred original + reactor.
-  Widget _waiting(int secs) {
+  /// While generating: the photo (or streamed preview) under a scanner.
+  Widget _working(AiJob? job, int secs) {
+    final preview = job?.preview;
+    final progress = (secs / 40).clamp(0.03, 0.95);
     return Stack(
       fit: StackFit.expand,
       children: [
-        ImageFiltered(
-          imageFilter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-          child: BoothPhoto(image: widget.image),
-        ),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                widget.style.colors.first.withValues(alpha: 0.55),
-                Hud.bg.withValues(alpha: 0.85),
-              ],
+        Center(
+          child: AspectRatio(
+            aspectRatio: 3 / 4,
+            child: Container(
+              decoration: ShapeDecoration(
+                color: Colors.black,
+                shape: Hud.shape(cut: 26),
+                shadows: [
+                  BoxShadow(
+                    color: widget.style.colors.last.withValues(alpha: 0.5),
+                    blurRadius: 30,
+                  ),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (preview != null)
+                    RawImage(image: preview, fit: BoxFit.cover)
+                  else
+                    Opacity(
+                      opacity: 0.55,
+                      child: BoothPhoto(image: widget.image),
+                    ),
+                  HudFrame(color: widget.style.colors.last, scan: true),
+                ],
+              ),
             ),
           ),
         ),
-        const HudFrame(color: Hud.magenta, inset: 14, length: 40),
         Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               ReactorRing(
-                size: 260,
-                // Rough progress: most jobs show a first preview by ~45s.
-                progress: (secs / 45).clamp(0.02, 0.95),
+                size: 230,
+                progress: progress,
+                color: Hud.cyan,
+                accent: widget.style.colors.last,
                 child: Icon(
                   widget.style.icon,
-                  size: 84,
+                  size: 86,
                   color: Colors.white,
-                  shadows: Hud.glow(Hud.magenta, 18),
+                  shadows: Hud.glow(widget.style.colors.last),
                 ),
               ),
-              const SizedBox(height: 24),
-              Text(
-                _messages[(secs ~/ 6) % _messages.length],
-                style: Hud.label(28, weight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '${secs}s',
-                style: Hud.display(26, color: Hud.cyan, glowColor: Hud.cyan),
+              const SizedBox(height: 22),
+              HudPanel(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 22,
+                  vertical: 12,
+                ),
+                child: Text(
+                  _messages[(secs ~/ 5) % _messages.length],
+                  style: Hud.label(22, weight: FontWeight.w700),
+                ),
               ),
             ],
           ),
@@ -345,19 +236,150 @@ class _AiResultScreenState extends State<AiResultScreen> {
     );
   }
 
-  Widget _qrBox(bool done) {
-    if (_url == null) {
-      return Center(
-        child: Text(
-          'No network: ask staff for your photo.',
-          textAlign: TextAlign.center,
-          style: Hud.label(20),
+  Widget _result(AiJob job) {
+    final framed = job.framed ?? job.preview;
+    return Center(
+      child: framed == null
+          ? const SizedBox()
+          : AspectRatio(
+              aspectRatio: framed.width / framed.height,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  boxShadow: [
+                    BoxShadow(
+                      color: widget.style.colors.last.withValues(alpha: 0.6),
+                      blurRadius: 40,
+                    ),
+                  ],
+                ),
+                child: RawImage(
+                  image: framed,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                ),
+              ),
+            ),
+    );
+  }
+
+  Widget _failure(AiJob job) {
+    return Center(
+      child: HudPanel(
+        color: Colors.redAccent,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.sentiment_dissatisfied,
+              size: 90,
+              color: Colors.redAccent,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'The AI could not create your picture.',
+              textAlign: TextAlign.center,
+              style: Hud.display(24, glowColor: Colors.redAccent),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Please try again with a new photo.',
+              textAlign: TextAlign.center,
+              style: Hud.label(22, weight: FontWeight.w700),
+            ),
+            const SizedBox(height: 16),
+            // Technical reason, small, for staff.
+            Text(
+              job.error ?? '',
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: Hud.label(16, color: Hud.dim),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _bottom(bool done, bool failed) {
+    if (failed) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 48),
+        child: Wrap(
+          spacing: 24,
+          runSpacing: 16,
+          alignment: WrapAlignment.center,
+          children: [
+            BigButton(
+              icon: Icons.home,
+              label: 'Home',
+              secondary: true,
+              onTap: _home,
+            ),
+            BigButton(icon: Icons.camera_alt, label: 'Retake', onTap: _retake),
+          ],
         ),
       );
     }
-    return QrPanelContent(
-      url: _url!,
-      title: done ? 'SCAN TO DOWNLOAD' : 'SCAN NOW · IT ARRIVES ON YOUR PHONE',
+    if (!done) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 48),
+        child: Text(
+          'This usually takes 20–40 seconds',
+          style: Hud.label(20, color: Hud.dim),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(36, 0, 36, 44),
+      child: SizedBox(
+        height: 270,
+        child: Row(
+          children: [
+            SizedBox(
+              width: 250,
+              child: HudPanel(
+                color: Hud.magenta,
+                padding: const EdgeInsets.all(14),
+                child: _url == null
+                    ? Center(
+                        child: Text(
+                          'Saved ✔\nAsk staff for your photo (no network).',
+                          textAlign: TextAlign.center,
+                          style: Hud.label(18),
+                        ),
+                      )
+                    : QrPanelContent(url: _url!, title: 'SCAN ME'),
+              ),
+            ),
+            const SizedBox(width: 26),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    'SCAN TO DOWNLOAD',
+                    style: Hud.display(24, glowColor: Hud.magenta),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Open your phone camera and scan the code.\n'
+                    'Connect to the booth Wi-Fi first.',
+                    style: Hud.label(20, weight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 22),
+                  BigButton(
+                    icon: Icons.check_circle,
+                    label: 'Done',
+                    onTap: _home,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -7,9 +7,10 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../services/ai_service.dart';
 import '../services/camera_service.dart';
 import '../services/claude_qc_service.dart';
-import '../services/gesture_service.dart';
 import '../services/settings.dart';
 import '../services/share_server.dart';
+import '../styles/ai_styles.dart';
+import '../styles/style_refs.dart';
 import '../widgets.dart';
 
 /// Hidden staff screen (long-press top-right corner of the start screen).
@@ -29,9 +30,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   ImageProvider? _testShot;
   late final _aiKey = TextEditingController(text: s.openAiKey);
   late final _aiModel = TextEditingController(text: s.aiModel);
+  late final _gKey = TextEditingController(text: s.geminiKey);
+  late final _cfAccount = TextEditingController(text: s.cfAccountId);
+  late final _cfToken = TextEditingController(text: s.cfToken);
+  late final _cfModel = TextEditingController(text: s.cfModel);
+  bool _showCfToken = false;
+  late final _gModel = TextEditingController(text: s.geminiModel);
   bool _showKey = false;
-  String? _aiTest;
-  bool _aiTesting = false;
+  bool _showGKey = false;
+  final _aiTest = <String, String>{};
+  String? _aiTesting;
   late final _claudeKey = TextEditingController(text: s.anthropicKey);
   bool _showClaudeKey = false;
   String? _claudeTest;
@@ -57,22 +65,66 @@ class _SettingsScreenState extends State<SettingsScreen> {
     s.aiModel = _aiModel.text.trim().isEmpty
         ? 'gpt-image-2.6-flare'
         : _aiModel.text.trim();
+    s.geminiKey = _gKey.text.trim();
+    s.geminiModel = _gModel.text.trim().isEmpty
+        ? 'gemini-nano-banana-3'
+        : _gModel.text.trim();
+    s.cfAccountId = _cfAccount.text.trim();
+    s.cfToken = _cfToken.text.trim();
+    s.cfModel = _cfModel.text.trim().isEmpty
+        ? '@cf/black-forest-labs/flux-2-klein-4b'
+        : _cfModel.text.trim();
   });
 
-  Future<void> _testAi() async {
+  Future<void> _testAi(String provider) async {
     await _saveAi();
     setState(() {
-      _aiTesting = true;
-      _aiTest = null;
+      _aiTesting = provider;
+      _aiTest.remove(provider);
     });
-    final r = await AiService.instance.testConnection();
+    final r = await AiService.instance.testConnection(provider);
     if (mounted) {
       setState(() {
-        _aiTest = r;
-        _aiTesting = false;
+        _aiTest[provider] = r;
+        _aiTesting = null;
       });
     }
   }
+
+  Widget _testResult(String provider) {
+    final r = _aiTest[provider];
+    if (r == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Text(
+        r,
+        style: TextStyle(
+          color: r.startsWith('✔') ? Colors.greenAccent : Colors.redAccent,
+        ),
+      ),
+    );
+  }
+
+  Widget _keyField(
+    TextEditingController c,
+    String label,
+    String hint,
+    bool show,
+    VoidCallback toggle,
+  ) => TextField(
+    controller: c,
+    obscureText: !show,
+    autocorrect: false,
+    enableSuggestions: false,
+    decoration: InputDecoration(
+      labelText: label,
+      hintText: hint,
+      suffixIcon: IconButton(
+        icon: Icon(show ? Icons.visibility_off : Icons.visibility),
+        onPressed: toggle,
+      ),
+    ),
+  );
 
   @override
   void initState() {
@@ -92,16 +144,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _takeTest() async {
-    await GestureService.instance.pause();
     try {
       final x = await cam.takePicture();
-      GestureService.instance.resume();
       final img = BoothPhoto.provider(File(x.path), width: 800);
       if (!mounted) return;
       await precacheImage(img, context);
       setState(() => _testShot = img);
     } catch (e) {
-      GestureService.instance.resume();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     }
@@ -227,40 +276,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
 
-            _section('Hand gestures'),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Wave to start, raise hand to take photo'),
-              subtitle: const Text('Turn off if the TV box is too slow'),
-              value: s.gesturesEnabled,
-              onChanged: (v) => _set((s) => s.gesturesEnabled = v),
-            ),
-            ListenableBuilder(
-              listenable: GestureService.instance,
-              builder: (_, _) {
-                final g = GestureService.instance;
-                final t = g.tracker;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(child: _SkeletonView(g)),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Frame: ${g.frameInfo} · people found: ${g.lastPoseCount}',
-                    ),
-                    Text(
-                      'Status: ${g.status} · ${g.fps.toStringAsFixed(1)} fps\n'
-                      'Person in front: ${t.personPresent ? 'YES' : 'no'} · '
-                      'Hand raised: ${t.handRaised ? 'YES (${(t.raiseProgress * 100).round()}%)' : 'no'}\n'
-                      'Thumbs-up model: ${g.handModel}\n'
-                      'Test: stand ~1–2 m away, raise a hand above your shoulder. '
-                      'If "Hand raised" never shows YES, fix the test-shot rotation above.',
-                    ),
-                  ],
-                );
-              },
-            ),
-
             _section('Event text'),
             TextField(
               controller: _event,
@@ -287,7 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Row(
               children: [
                 const Text('Countdown: '),
-                for (final n in [3, 5])
+                for (final n in [3, 5, 7])
                   Padding(
                     padding: const EdgeInsets.only(left: 8),
                     child: ChoiceChip(
@@ -310,30 +325,117 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
 
-            _section('AI image generation (OpenAI)'),
+            _section('AI image generation'),
             const Text(
-              'Leave the key empty to hide the AI styles. Needs internet.',
+              'Needs internet. The main provider is used first; if it fails, the '
+              'booth automatically tries the others that have a key.',
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 8,
+              children: [
+                const Text('Main provider: '),
+                for (final (id, label) in [
+                  ('gemini', 'Google Gemini'),
+                  ('openai', 'OpenAI'),
+                  ('cloudflare', 'Cloudflare FLUX'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: ChoiceChip(
+                      label: Text(label),
+                      selected: s.aiProvider == id,
+                      onSelected: (_) => _set((s) => s.aiProvider = id),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              s.aiReady
+                  ? 'Will use: ${s.providerOrder.join(' → then ')}'
+                  : 'No key entered yet: the booth cannot start.',
+              style: TextStyle(
+                color: s.aiReady ? Colors.greenAccent : Colors.orangeAccent,
+              ),
+            ),
+
+            const SizedBox(height: 16),
+            const Text(
+              'Google Gemini (Nano Banana)',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+            ),
+            _keyField(
+              _gKey,
+              'Gemini API key (Google AI Studio)',
+              'AIza...',
+              _showGKey,
+              () => setState(() => _showGKey = !_showGKey),
             ),
             TextField(
-              controller: _aiKey,
-              obscureText: !_showKey,
+              controller: _gModel,
               autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: 'OpenAI API key',
-                hintText: 'sk-...',
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    _showKey ? Icons.visibility_off : Icons.visibility,
+              decoration: const InputDecoration(labelText: 'Gemini model'),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final m in [
+                  'gemini-nano-banana-3',
+                  'gemini-3.1-flash-image',
+                  'gemini-3-pro-image',
+                ])
+                  ActionChip(
+                    label: Text(m),
+                    onPressed: () => setState(() => _gModel.text = m),
                   ),
-                  onPressed: () => setState(() => _showKey = !_showKey),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Text('Image size: '),
+                for (final q in ['1K', '2K'])
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: ChoiceChip(
+                      label: Text(q),
+                      selected: s.geminiImageSize == q,
+                      onSelected: (_) => _set((s) => s.geminiImageSize = q),
+                    ),
+                  ),
+                const SizedBox(width: 12),
+                OutlinedButton(
+                  onPressed: _aiTesting != null
+                      ? null
+                      : () => _testAi('gemini'),
+                  child: Text(
+                    _aiTesting == 'gemini' ? 'Testing…' : 'Test Gemini',
+                  ),
                 ),
-              ),
+              ],
+            ),
+            _testResult('gemini'),
+
+            const SizedBox(height: 16),
+            const Text(
+              'OpenAI',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+            ),
+            _keyField(
+              _aiKey,
+              'OpenAI API key',
+              'sk-...',
+              _showKey,
+              () => setState(() => _showKey = !_showKey),
             ),
             TextField(
               controller: _aiModel,
               autocorrect: false,
-              decoration: const InputDecoration(labelText: 'Model'),
+              decoration: const InputDecoration(labelText: 'OpenAI model'),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -363,53 +465,143 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onSelected: (_) => _set((s) => s.aiQuality = q),
                     ),
                   ),
+                const SizedBox(width: 12),
+                OutlinedButton(
+                  onPressed: _aiTesting != null
+                      ? null
+                      : () => _testAi('openai'),
+                  child: Text(
+                    _aiTesting == 'openai' ? 'Testing…' : 'Test OpenAI',
+                  ),
+                ),
               ],
+            ),
+            _testResult('openai'),
+
+            const SizedBox(height: 16),
+            const Text(
+              'Cloudflare Workers AI (FLUX.2)',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+            ),
+            const Text(
+              'Free plan: about 60 photos per day (10,000 Neurons), then paused until '
+              '00:00 UTC, never charged. Token needs Workers AI Read + Edit.',
+            ),
+            TextField(
+              controller: _cfAccount,
+              autocorrect: false,
+              decoration: const InputDecoration(labelText: 'Account ID'),
+            ),
+            _keyField(
+              _cfToken,
+              'Workers AI API token',
+              'cfut_...',
+              _showCfToken,
+              () => setState(() => _showCfToken = !_showCfToken),
+            ),
+            TextField(
+              controller: _cfModel,
+              autocorrect: false,
+              decoration: const InputDecoration(labelText: 'Model'),
             ),
             const SizedBox(height: 8),
             Wrap(
-              spacing: 12,
+              spacing: 8,
               runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                FilledButton(
-                  onPressed: _saveAi,
-                  child: const Text('Save AI settings'),
-                ),
+                for (final m in [
+                  '@cf/black-forest-labs/flux-2-klein-4b',
+                  '@cf/black-forest-labs/flux-2-klein-9b',
+                ])
+                  ActionChip(
+                    label: Text(m.split('/').last),
+                    onPressed: () => setState(() => _cfModel.text = m),
+                  ),
                 OutlinedButton(
-                  onPressed: _aiTesting ? null : _testAi,
-                  child: Text(_aiTesting ? 'Testing…' : 'Test connection'),
+                  onPressed: _aiTesting != null
+                      ? null
+                      : () => _testAi('cloudflare'),
+                  child: Text(
+                    _aiTesting == 'cloudflare' ? 'Testing…' : 'Test Cloudflare',
+                  ),
                 ),
               ],
             ),
-            if (_aiTest != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  _aiTest!,
-                  style: TextStyle(
-                    color: _aiTest!.startsWith('✔')
-                        ? Colors.greenAccent
-                        : Colors.redAccent,
-                  ),
-                ),
+            _testResult('cloudflare'),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton(
+                onPressed: _saveAi,
+                child: const Text('Save AI settings'),
               ),
+            ),
 
-            const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Keep person 100% original (identity lock)'),
-              subtitle: const Text(
-                'Pastes the real person back over the AI result; AI only changes background + colours',
-              ),
-              value: s.aiIdentityLock,
-              onChanged: (v) => _set((s) => s.aiIdentityLock = v),
+            _section('Template reference images'),
+            ListenableBuilder(
+              listenable: StyleRefs.instance,
+              builder: (_, _) {
+                final refs = StyleRefs.instance;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Optional but recommended: a picture per style showing the exact costume, '
+                      'pose and backdrop. It is sent to the AI as image 2 next to the guest '
+                      'photo, so results match the template much more closely.\n'
+                      'Name each file after the style id (e.g. neon_samurai.jpg). Any other '
+                      'picture becomes a new "Event Specials" style named after the file.',
+                    ),
+                    const SizedBox(height: 8),
+                    SelectableText(
+                      'Device folder: ${refs.folder?.path ?? '-'}\n'
+                      'Copy with: adb push <file> "${refs.folder?.path ?? '<folder>'}/"',
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${refs.count} reference image(s) found · '
+                      '${refs.customStyles.length} event special(s)',
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final st in refs.allStyles)
+                          Chip(
+                            avatar: Icon(
+                              refs.has(st.id)
+                                  ? Icons.check_circle
+                                  : Icons.radio_button_unchecked,
+                              size: 18,
+                              color: refs.has(st.id)
+                                  ? Colors.greenAccent
+                                  : Colors.white38,
+                            ),
+                            label: Text(
+                              st.category == StyleCategory.special
+                                  ? '⭐ ${st.id}'
+                                  : st.id,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: () => refs.rescan(),
+                      child: const Text('Rescan folder'),
+                    ),
+                  ],
+                );
+              },
             ),
 
             _section('AI quality check (Claude)'),
             const Text(
-              'Optional. Claude reviews every AI result against the rules '
-              '(same face, nothing added, no artefacts) and triggers one automatic retry '
-              'if it fails. Claude only checks; it does not edit images.',
+              'Optional. Claude reviews every AI result (person still recognisable, '
+              'no extra people, no warped faces or hands, matches the style, '
+              'family-friendly) and triggers one automatic retry if it fails. '
+              'Claude only checks; it does not edit images.',
             ),
             TextField(
               controller: _claudeKey,
@@ -545,87 +737,4 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ],
     );
   }
-}
-
-/// What the gesture detector sees: shoulders (cyan), wrists (pink), the
-/// "hand raised" line (dashed) and the minimum-size zone.
-class _SkeletonView extends StatelessWidget {
-  const _SkeletonView(this.g);
-  final GestureService g;
-
-  @override
-  Widget build(BuildContext context) {
-    final size = g.uprightSize.isEmpty ? const Size(720, 1280) : g.uprightSize;
-    return Container(
-      width: 220,
-      height: 220 * size.height / size.width,
-      decoration: BoxDecoration(
-        color: Colors.black,
-        border: Border.all(color: Colors.white24),
-      ),
-      child: CustomPaint(
-        painter: _SkeletonPainter(g.lastBody, size, g.tracker),
-      ),
-    );
-  }
-}
-
-class _SkeletonPainter extends CustomPainter {
-  _SkeletonPainter(this.b, this.frame, this.t);
-  final BodyPoints? b;
-  final Size frame;
-  final GestureTracker t;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final sx = size.width / frame.width, sy = size.height / frame.height;
-    Offset m(Offset p) => Offset(p.dx * sx, p.dy * sy);
-    final tp = TextPainter(
-      textDirection: TextDirection.ltr,
-      text: TextSpan(
-        text: b == null ? 'no person' : (t.handRaised ? 'HAND UP ✋' : 'person'),
-        style: const TextStyle(color: Colors.white70, fontSize: 14),
-      ),
-    )..layout();
-    tp.paint(canvas, const Offset(6, 6));
-    final body = b;
-    if (body == null) return;
-    final ls = m(body.leftShoulder), rs = m(body.rightShoulder);
-    final line = Paint()
-      ..color = const Color(0xFF22D3EE)
-      ..strokeWidth = 4;
-    canvas.drawLine(ls, rs, line);
-    for (final p in [ls, rs]) {
-      canvas.drawCircle(p, 7, Paint()..color = const Color(0xFF22D3EE));
-    }
-    // Hand must go above this line to count as raised.
-    final sw = (body.leftShoulder - body.rightShoulder).distance;
-    final y = m(
-      Offset(0, (body.leftShoulder.dy + body.rightShoulder.dy) / 2 - 0.5 * sw),
-    ).dy;
-    for (var x = 0.0; x < size.width; x += 12) {
-      canvas.drawLine(
-        Offset(x, y),
-        Offset(x + 6, y),
-        Paint()
-          ..color = Colors.white38
-          ..strokeWidth = 2,
-      );
-    }
-    for (final (w, sh) in [(body.leftWrist, ls), (body.rightWrist, rs)]) {
-      if (w == null) continue;
-      final p = m(w);
-      canvas.drawLine(
-        sh,
-        p,
-        Paint()
-          ..color = const Color(0x88FF2BD6)
-          ..strokeWidth = 3,
-      );
-      canvas.drawCircle(p, 9, Paint()..color = const Color(0xFFFF2BD6));
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
 }
