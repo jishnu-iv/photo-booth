@@ -40,6 +40,8 @@ dependencies:
   path_provider: ^2.1.6
   shared_preferences: ^2.5.6
   image: ^4.13.1
+  google_mlkit_face_detection: ^0.14.0
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:
@@ -70,20 +72,12 @@ flutter:
     - assets/styles/
     - assets/previews/
 
-  # Futuristic UI fonts (SIL Open Font License, see assets/fonts/OFL-*.txt).
+  # Brand font Outfit (SIL Open Font License, see assets/fonts/OFL-Outfit.txt).
   # Bundled so they work offline at the event.
   fonts:
-    - family: Orbitron
+    - family: Outfit
       fonts:
-        - asset: assets/fonts/Orbitron.ttf
-    - family: Rajdhani
-      fonts:
-        - asset: assets/fonts/Rajdhani-Medium.ttf
-          weight: 500
-        - asset: assets/fonts/Rajdhani-SemiBold.ttf
-          weight: 600
-        - asset: assets/fonts/Rajdhani-Bold.ttf
-          weight: 700
+        - asset: assets/fonts/Outfit.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

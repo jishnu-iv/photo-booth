@@ -78,12 +78,12 @@ class _PhotoBoothAppState extends State<PhotoBoothApp>
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Photo Booth',
+      title: 'MERGE Future',
       navigatorKey: navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        fontFamily: 'Rajdhani',
+        fontFamily: 'Outfit',
         colorScheme: ColorScheme.fromSeed(
           seedColor: Hud.cyan,
           brightness: Brightness.dark,

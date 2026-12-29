@@ -43,3 +43,6 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Real API keys for --dart-define-from-file (never commit; template: secrets.example.json)
+secrets.json

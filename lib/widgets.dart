@@ -158,7 +158,7 @@ class BigButton extends StatelessWidget {
               gradient: secondary
                   ? null
                   : const LinearGradient(
-                      colors: [Color(0xFF00B8D9), Color(0xFF7C3AED)],
+                      colors: [Color(0xFF8B5CF6), Color(0xFFEC4899)],
                     ),
               shadows: secondary || onTap == null
                   ? null

@@ -8,7 +8,7 @@ import '../ui/hud.dart';
 import '../ui/style_art.dart';
 import '../widgets.dart';
 import 'capture_screen.dart';
-import 'settings_screen.dart';
+import 'staff_gate.dart';
 
 /// Start screen: the visitor picks a fun AI style, then presses START.
 class HomeScreen extends StatefulWidget {
@@ -89,9 +89,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   height: 120,
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
-                    onLongPress: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                    ),
+                    onLongPress: () => StaffGate.open(context),
                   ),
                 ),
               ],
@@ -104,34 +102,54 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _header(BoothSettings s) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(32, 26, 32, 8),
+      padding: const EdgeInsets.fromLTRB(32, 22, 32, 8),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Row(
             children: [
-              HudTag('System online', color: Hud.green, blink: true),
+              HudTag('AI Photo Booth', color: Hud.amber, blink: true),
               Spacer(),
               HudClock(),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
+          // Event lock-up: MERGE FUTURE | subtitle, details
           FittedBox(
             fit: BoxFit.scaleDown,
-            child: Text(
-              s.eventName,
-              style: Hud.display(46, glowColor: Hud.cyan, weight: 900),
+            alignment: Alignment.centerLeft,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Text(s.eventName, style: Hud.display(50, weight: 800)),
+                Container(
+                  width: 3,
+                  height: 54,
+                  margin: const EdgeInsets.symmetric(horizontal: 18),
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: Hud.brand,
+                    ),
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.eventSubtitle,
+                      style: Hud.display(20, weight: 700, spacing: 1),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(s.eventDetails, style: Hud.label(18, color: Hud.dim)),
+                  ],
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            'AI PHOTO BOOTH',
-            style: Hud.display(
-              22,
-              color: Hud.magenta,
-              glowColor: Hud.magenta,
-              spacing: 8,
-            ),
-          ),
+          const SizedBox(height: 14),
+          _Tagline(s.tagline),
           const SizedBox(height: 16),
           const _Steps(),
         ],
@@ -307,6 +325,51 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// "Chase the Change." with the last word in the brand gradient and the
+/// yellow dot, like the MERGE FUTURE site.
+class _Tagline extends StatelessWidget {
+  const _Tagline(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    var t = text.trim();
+    final dot = t.endsWith('.');
+    if (dot) t = t.substring(0, t.length - 1);
+    final cut = t.lastIndexOf(' ');
+    final head = cut < 0 ? '' : '${t.substring(0, cut)} ';
+    final last = cut < 0 ? t : t.substring(cut + 1);
+    final style = Hud.display(40, weight: 800, spacing: -0.5);
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Text.rich(
+        TextSpan(
+          style: style,
+          children: [
+            TextSpan(text: head),
+            WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              child: ShaderMask(
+                blendMode: BlendMode.srcIn,
+                shaderCallback: (r) =>
+                    const LinearGradient(colors: Hud.brand).createShader(r),
+                child: Text(last, style: style),
+              ),
+            ),
+            if (dot)
+              TextSpan(
+                text: '.',
+                style: style.copyWith(color: Hud.amber),
+              ),
+          ],
+        ),
       ),
     );
   }

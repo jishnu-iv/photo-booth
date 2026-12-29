@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,8 +13,66 @@ class BoothSettings extends ChangeNotifier {
 
   late SharedPreferences _prefs;
 
-  String eventName = 'TECH FEST 2026';
-  String hashtag = '#TechFest2026';
+  /// Built-in defaults from the local, git-ignored `secrets.json`, compiled
+  /// in with `--dart-define-from-file=secrets.json` (see tool/build_apk.sh).
+  /// Values entered on the staff screen override them. Overridable in tests.
+  @visibleForTesting
+  static Map<String, String> builtIn = const {
+    'geminiKey': String.fromEnvironment('GEMINI_KEY'),
+    'openAiKey': String.fromEnvironment('OPENAI_KEY'),
+    'cfAccountId': String.fromEnvironment('CF_ACCOUNT_ID'),
+    'cfToken': String.fromEnvironment('CF_TOKEN'),
+    'anthropicKey': String.fromEnvironment('ANTHROPIC_KEY'),
+    'aiProvider': String.fromEnvironment('AI_PROVIDER'),
+  };
+
+  /// Whether [name] (e.g. 'geminiKey') currently uses the built-in value.
+  bool isBuiltIn(String name, String value) =>
+      (builtIn[name] ?? '').isNotEmpty && value == builtIn[name];
+
+  /// Saved value, or the built-in default when nothing was saved.
+  String _secret(String name) {
+    final saved = _prefs.getString(name) ?? '';
+    return saved.trim().isNotEmpty ? saved : (builtIn[name] ?? '');
+  }
+
+  /// Built-in values are not copied into storage, so a new build with new
+  /// secrets always takes effect.
+  Future<void> _saveSecret(String name, String value) =>
+      _prefs.setString(name, isBuiltIn(name, value) ? '' : value);
+
+  /// Staff PIN, stored only as a salted SHA-256 hash.
+  String _pinHash = '';
+  String _pinSalt = '';
+  bool get hasStaffPin => _pinHash.isNotEmpty;
+
+  bool checkStaffPin(String pin) =>
+      hasStaffPin && _hash(_pinSalt, pin) == _pinHash;
+
+  Future<void> setStaffPin(String pin) async {
+    final rnd = Random.secure();
+    _pinSalt = base64Encode(List.generate(16, (_) => rnd.nextInt(256)));
+    _pinHash = _hash(_pinSalt, pin);
+    await _prefs.setString('staffPinSalt', _pinSalt);
+    await _prefs.setString('staffPinHash', _pinHash);
+  }
+
+  Future<void> removeStaffPin() async {
+    _pinHash = _pinSalt = '';
+    await _prefs.remove('staffPinSalt');
+    await _prefs.remove('staffPinHash');
+  }
+
+  static String _hash(String salt, String pin) =>
+      sha256.convert(utf8.encode('$salt:$pin')).toString();
+
+  String eventName = 'MERGE FUTURE';
+  String hashtag = '#MergeFuture';
+  String eventSubtitle = 'BUSINESS TECH EXPO 2027';
+  String eventDetails = 'Jan 9–10 · Calicut Trade Centre';
+
+  /// Tagline; the last word is drawn in the brand gradient.
+  String tagline = 'Chase the Change.';
   int countdownSeconds = 5;
   int idleSeconds = 60;
 
@@ -62,6 +124,9 @@ class BoothSettings extends ChangeNotifier {
 
   bool get aiReady => providerOrder.isNotEmpty;
 
+  /// Second AI pass that redraws the face to match the guest's real face.
+  bool faceMatch = true;
+
   /// Optional Claude quality check of every AI result (separate key).
   String anthropicKey = '';
   bool aiQualityCheck = true;
@@ -69,8 +134,16 @@ class BoothSettings extends ChangeNotifier {
 
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
+    _pinSalt = _prefs.getString('staffPinSalt') ?? '';
+    _pinHash = _prefs.getString('staffPinHash') ?? '';
     eventName = _prefs.getString('eventName') ?? eventName;
     hashtag = _prefs.getString('hashtag') ?? hashtag;
+    // Kiosks that saved the old placeholder name get the new event name.
+    if (eventName == 'TECH FEST 2026') eventName = 'MERGE FUTURE';
+    if (hashtag == '#TechFest2026') hashtag = '#MergeFuture';
+    eventSubtitle = _prefs.getString('eventSubtitle') ?? eventSubtitle;
+    eventDetails = _prefs.getString('eventDetails') ?? eventDetails;
+    tagline = _prefs.getString('tagline') ?? tagline;
     countdownSeconds = _prefs.getInt('countdownSecs') ?? countdownSeconds;
     idleSeconds = _prefs.getInt('idleSeconds') ?? idleSeconds;
     cameraIndex = _prefs.getInt('cameraIndex') ?? cameraIndex;
@@ -79,24 +152,29 @@ class BoothSettings extends ChangeNotifier {
     previewMirror = _prefs.getBool('previewMirror') ?? previewMirror;
     photoTurns = _prefs.getInt('photoTurns') ?? photoTurns;
     photoMirror = _prefs.getBool('photoMirror') ?? photoMirror;
-    aiProvider = _prefs.getString('aiProvider') ?? aiProvider;
-    geminiKey = _prefs.getString('geminiKey') ?? geminiKey;
+    final provider = _secret('aiProvider');
+    aiProvider = providers.contains(provider) ? provider : aiProvider;
+    geminiKey = _secret('geminiKey');
     geminiModel = _prefs.getString('geminiModel') ?? geminiModel;
     geminiImageSize = _prefs.getString('geminiImageSize') ?? geminiImageSize;
-    cfAccountId = _prefs.getString('cfAccountId') ?? cfAccountId;
-    cfToken = _prefs.getString('cfToken') ?? cfToken;
+    cfAccountId = _secret('cfAccountId');
+    cfToken = _secret('cfToken');
     cfModel = _prefs.getString('cfModel') ?? cfModel;
-    openAiKey = _prefs.getString('openAiKey') ?? openAiKey;
+    openAiKey = _secret('openAiKey');
     aiModel = _prefs.getString('aiModel') ?? aiModel;
     aiQuality = _prefs.getString('aiQuality') ?? aiQuality;
-    anthropicKey = _prefs.getString('anthropicKey') ?? anthropicKey;
+    anthropicKey = _secret('anthropicKey');
     aiQualityCheck = _prefs.getBool('aiQualityCheck') ?? aiQualityCheck;
+    faceMatch = _prefs.getBool('faceMatch') ?? faceMatch;
   }
 
   Future<void> update(void Function(BoothSettings s) change) async {
     change(this);
     await _prefs.setString('eventName', eventName);
     await _prefs.setString('hashtag', hashtag);
+    await _prefs.setString('eventSubtitle', eventSubtitle);
+    await _prefs.setString('eventDetails', eventDetails);
+    await _prefs.setString('tagline', tagline);
     await _prefs.setInt('countdownSecs', countdownSeconds);
     await _prefs.setInt('idleSeconds', idleSeconds);
     await _prefs.setInt('cameraIndex', cameraIndex);
@@ -106,17 +184,18 @@ class BoothSettings extends ChangeNotifier {
     await _prefs.setInt('photoTurns', photoTurns);
     await _prefs.setBool('photoMirror', photoMirror);
     await _prefs.setString('aiProvider', aiProvider);
-    await _prefs.setString('geminiKey', geminiKey);
+    await _saveSecret('geminiKey', geminiKey);
     await _prefs.setString('geminiModel', geminiModel);
     await _prefs.setString('geminiImageSize', geminiImageSize);
-    await _prefs.setString('cfAccountId', cfAccountId);
-    await _prefs.setString('cfToken', cfToken);
+    await _saveSecret('cfAccountId', cfAccountId);
+    await _saveSecret('cfToken', cfToken);
     await _prefs.setString('cfModel', cfModel);
-    await _prefs.setString('openAiKey', openAiKey);
+    await _saveSecret('openAiKey', openAiKey);
     await _prefs.setString('aiModel', aiModel);
     await _prefs.setString('aiQuality', aiQuality);
-    await _prefs.setString('anthropicKey', anthropicKey);
+    await _saveSecret('anthropicKey', anthropicKey);
     await _prefs.setBool('aiQualityCheck', aiQualityCheck);
+    await _prefs.setBool('faceMatch', faceMatch);
     notifyListeners();
   }
 }

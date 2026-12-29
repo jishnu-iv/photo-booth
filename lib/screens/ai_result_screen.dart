@@ -121,7 +121,7 @@ class _AiResultScreenState extends State<AiResultScreen> {
                     done
                         ? 'TA-DA! ✨'
                         : failed
-                        ? 'OOPS!'
+                        ? (job!.noPerson ? 'STEP IN!' : 'OOPS!')
                         : st.name.toUpperCase(),
                     style: Hud.display(40, glowColor: accent),
                   ),
@@ -131,9 +131,11 @@ class _AiResultScreenState extends State<AiResultScreen> {
               done
                   ? const HudTag('Your photo is ready', color: Hud.green)
                   : failed
-                  ? const HudTag(
-                      'Something went wrong',
-                      color: Colors.redAccent,
+                  ? HudTag(
+                      job!.noPerson
+                          ? 'No one in the photo'
+                          : 'Something went wrong',
+                      color: job.noPerson ? Hud.amber : Colors.redAccent,
                     )
                   : HudTag(
                       '${_statusText(job)} · ${secs}s',
@@ -159,6 +161,7 @@ class _AiResultScreenState extends State<AiResultScreen> {
   }
 
   String _statusText(AiJob? job) => switch (job?.status) {
+    _ when job?.faceMatching ?? false => 'Matching your face',
     AiStatus.checking => 'Quality check',
     AiStatus.generating when (job?.attempts ?? 1) > 1 => 'Improving result',
     _ => 'AI is creating',
@@ -263,38 +266,48 @@ class _AiResultScreenState extends State<AiResultScreen> {
   }
 
   Widget _failure(AiJob job) {
+    final noPerson = job.noPerson;
     return Center(
       child: HudPanel(
-        color: Colors.redAccent,
+        color: noPerson ? Hud.amber : Colors.redAccent,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.sentiment_dissatisfied,
+            Icon(
+              noPerson ? Icons.person_search : Icons.sentiment_dissatisfied,
               size: 90,
-              color: Colors.redAccent,
+              color: noPerson ? Hud.amber : Colors.redAccent,
             ),
             const SizedBox(height: 16),
             Text(
-              'The AI could not create your picture.',
+              noPerson
+                  ? 'We couldn\'t see you!'
+                  : 'The AI could not create your picture.',
               textAlign: TextAlign.center,
-              style: Hud.display(24, glowColor: Colors.redAccent),
+              style: Hud.display(
+                26,
+                glowColor: noPerson ? Hud.amber : Colors.redAccent,
+              ),
             ),
             const SizedBox(height: 12),
             Text(
-              'Please try again with a new photo.',
+              noPerson
+                  ? 'Stand in front of the camera, about 1–2 m away,\nwith your face visible, and retake.'
+                  : 'Please try again with a new photo.',
               textAlign: TextAlign.center,
               style: Hud.label(22, weight: FontWeight.w700),
             ),
-            const SizedBox(height: 16),
-            // Technical reason, small, for staff.
-            Text(
-              job.error ?? '',
-              textAlign: TextAlign.center,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: Hud.label(16, color: Hud.dim),
-            ),
+            if (!noPerson) ...[
+              const SizedBox(height: 16),
+              // Technical reason, small, for staff.
+              Text(
+                job.error ?? '',
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: Hud.label(16, color: Hud.dim),
+              ),
+            ],
           ],
         ),
       ),

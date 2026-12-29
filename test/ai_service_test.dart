@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/painting.dart' show Rect;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:merge_ai/services/ai_service.dart';
 import 'package:merge_ai/services/claude_qc_service.dart';
+import 'package:merge_ai/services/face_crop.dart';
 import 'package:merge_ai/services/settings.dart';
 import 'package:merge_ai/services/share_server.dart';
 import 'package:merge_ai/styles/ai_styles.dart';
@@ -21,12 +23,15 @@ void main() {
   late HttpServer claude;
   late HttpServer cloudflare;
   final cfRequests = <Map<String, String>>[];
+  final cfImages = <List<List<int>>>[]; // raw input images per request
+  final cfOutputs = <List<int>>[]; // image bytes returned per request
   var cfFailFirst = false;
   late Directory tmp;
   final geminiRequests = <Map<String, dynamic>>[];
   final openaiRequests = <Map<String, String>>[];
   final claudeRequests = <Map<String, dynamic>>[];
   var geminiMode = 'ok'; // ok | text | 500
+  String? geminiSecondMode; // overrides the mode for the 2nd request
   var openaiMode = 'stream'; // stream | json | error
   var claudeVerdicts = <bool>[]; // consumed in order; empty = 500 error
 
@@ -61,7 +66,10 @@ void main() {
       };
       geminiRequests.add(body);
       final res = req.response..headers.contentType = ContentType.json;
-      if (geminiMode == 'free') {
+      final mode = geminiRequests.length == 2 && geminiSecondMode != null
+          ? geminiSecondMode!
+          : geminiMode;
+      if (mode == 'free') {
         res.statusCode = 429;
         res.write(
           jsonEncode({
@@ -72,7 +80,7 @@ void main() {
             },
           }),
         );
-      } else if (geminiMode == '500') {
+      } else if (mode == '500') {
         res.statusCode = 500;
         res.write(
           jsonEncode({
@@ -83,7 +91,7 @@ void main() {
             },
           }),
         );
-      } else if (geminiMode == 'text') {
+      } else if (mode == 'text') {
         res.write(
           jsonEncode({
             'steps': [
@@ -192,27 +200,34 @@ void main() {
       final body = await req.fold<List<int>>([], (a, b) => a..addAll(b));
       final text = latin1.decode(body);
       final fields = <String, String>{'_path': req.uri.path};
+      final images = <List<int>>[];
       for (final m in RegExp(
         r'name="([^"]+)"(?:; filename="[^"]*")?\r\n(?:Content-Type: [^\r]+\r\n)?\r\n',
       ).allMatches(text)) {
         final start = m.end;
         final end = text.indexOf('\r\n--', start);
         final name = m.group(1)!;
+        if (name.startsWith('input_image')) {
+          images.add(latin1.encode(text.substring(start, end)));
+        }
         fields[name] = name.startsWith('input_image')
             ? '<${end - start} bytes>'
             : utf8.decode(latin1.encode(text.substring(start, end)));
       }
       fields['auth'] = req.headers.value('authorization') ?? '';
       cfRequests.add(fields);
+      cfImages.add(images);
       final res = req.response..headers.contentType = ContentType.json;
       if (cfFailFirst && cfRequests.length == 1) {
         res.statusCode = 400; // Cloudflare's occasional bare 400
         await res.close();
         return;
       }
+      final out = jpegB64(255, 0, 255 - cfRequests.length);
+      cfOutputs.add(base64Decode(out));
       res.write(
         jsonEncode({
-          'result': {'image': jpegB64(255, 0, 255)},
+          'result': {'image': out},
           'success': true,
           'errors': [],
         }),
@@ -273,8 +288,12 @@ void main() {
     openaiRequests.clear();
     claudeRequests.clear();
     cfRequests.clear();
+    cfImages.clear();
+    cfOutputs.clear();
     cfFailFirst = false;
     geminiMode = 'ok';
+    geminiSecondMode = null;
+    AiService.faceDetector = (_) async => FaceResult.unknown;
     openaiMode = 'stream';
     claudeVerdicts = [];
     BoothSettings.instance
@@ -634,6 +653,140 @@ void main() {
     });
   });
 
+  group('face-match pass', () {
+    final faceJpeg = base64Decode(jpegB64(10, 200, 10, w: 768, h: 768));
+
+    testWidgets('second request gets the styled result + face close-up', (
+      tester,
+    ) async {
+      AiService.faceDetector = (_) async => FaceResult(1, faceJpeg);
+      final job = await runJob(tester, 'fm1');
+      expect(job.status, AiStatus.done, reason: job.error);
+      expect(job.faceMatched, isTrue);
+      expect(geminiRequests.length, 2);
+      final input = geminiRequests[1]['input'] as List;
+      expect(input.length, 3);
+      expect(input[0]['text'], contains('close-up'));
+      expect(input[0]['text'], contains('Animated Feature'));
+      expect(input[0]['text'], contains('same art style'), reason: 'stylised');
+      final styled = img.decodeJpg(base64Decode(input[1]['data'] as String))!;
+      final face = img.decodeJpg(base64Decode(input[2]['data'] as String))!;
+      expect(
+        styled.getPixel(5, 5).b,
+        greaterThan(180),
+        reason: 'pass-1 result',
+      );
+      expect(face.getPixel(5, 5).g, greaterThan(150), reason: 'face close-up');
+    });
+
+    testWidgets('Cloudflare face match: input_image_0 = styled, 1 = face', (
+      tester,
+    ) async {
+      AiService.faceDetector = (_) async => FaceResult(1, faceJpeg);
+      BoothSettings.instance
+        ..aiProvider = 'cloudflare'
+        ..geminiKey = ''
+        ..cfAccountId = 'acc123'
+        ..cfToken = 'cf-test';
+      final job = await runJob(tester, 'fm4');
+      expect(job.status, AiStatus.done, reason: job.error);
+      expect(job.faceMatched, isTrue);
+      expect(cfRequests.length, 2);
+      final pass2 = cfRequests[1];
+      expect(pass2['prompt'], startsWith('Image 1 is a styled portrait'));
+      expect(pass2['prompt'], contains('Image 2 is a close-up'));
+      expect(pass2.containsKey('input_image_2'), isFalse);
+      expect(cfImages[1][0], cfOutputs[0], reason: 'image 1 = pass-1 result');
+      expect(cfImages[1][1], faceJpeg, reason: 'image 2 = face close-up');
+      expect(File('${tmp.path}/fm4_face.jpg').readAsBytesSync(), faceJpeg);
+    });
+
+    testWidgets('if the face-match pass fails, the first result is kept', (
+      tester,
+    ) async {
+      AiService.faceDetector = (_) async => FaceResult(1, faceJpeg);
+      geminiSecondMode = 'text'; // no image on the 2nd request
+      final job = await runJob(tester, 'fm2');
+      expect(job.status, AiStatus.done, reason: job.error);
+      expect(job.faceMatched, isFalse);
+      expect(File('${tmp.path}/fm2_ai.jpg').existsSync(), isTrue);
+    });
+
+    testWidgets('no face found (or face match off) = single pass', (
+      tester,
+    ) async {
+      AiService.faceDetector = (_) async => const FaceResult(2, null);
+      final job = await runJob(tester, 'fm3');
+      expect(job.status, AiStatus.done);
+      expect(geminiRequests.length, 1);
+    });
+  });
+
+  testWidgets('photo is cropped around the face, not the centre', (
+    tester,
+  ) async {
+    // Tall photo, grey, with the "face" (red) low in the frame: a centre
+    // 3:4 crop (rows 160..1120) would cut it off.
+    final tall = File('${tmp.path}/tall.jpg');
+    final im = img.Image(width: 720, height: 1280)
+      ..clear(img.ColorRgb8(128, 128, 128));
+    img.fillRect(
+      im,
+      x1: 220,
+      y1: 1150,
+      x2: 500,
+      y2: 1270,
+      color: img.ColorRgb8(255, 0, 0),
+    );
+    tall.writeAsBytesSync(img.encodeJpg(im));
+    AiService.faceDetector = (_) async =>
+        const FaceResult(1, null, box: Rect.fromLTRB(0.3, 0.9, 0.7, 0.99));
+    late AiJob job;
+    await tester.runAsync(
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        job = AiService.instance.start('crop1', tall, kStyle);
+        while (job.status != AiStatus.done && job.status != AiStatus.failed) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }, _RealHttp()),
+    );
+    expect(job.status, AiStatus.done, reason: job.error);
+    final input = geminiRequests.single['input'] as List;
+    final sent = img.decodeJpg(base64Decode(input[1]['data'] as String))!;
+    expect(sent.width / sent.height, closeTo(3 / 4, 0.01));
+    final p = sent.getPixel(sent.width ~/ 2, (sent.height * 0.95).round());
+    expect(p.r, greaterThan(180), reason: 'the face (red) is inside the crop');
+    expect(p.g, lessThan(90));
+  });
+
+  test('Desk Figurine uses its own product-shot prompt', () {
+    final fig = kAiStyles.firstWhere((s) => s.id == 'desk_figurine');
+    final p = buildStylePrompt(fig, BoothSettings.instance);
+    expect(p, contains('commercial product photograph'));
+    expect(p, contains('Eye-level close-up'));
+    expect(
+      p,
+      isNot(contains('upper body visible')),
+      reason: 'no conflicting rule',
+    );
+    expect(p, contains('no logos'));
+    expect(buildFaceMatchPrompt(fig), contains('collectible-figure face'));
+  });
+
+  testWidgets('nobody in the photo: no AI call, guest asked to retake', (
+    tester,
+  ) async {
+    AiService.faceDetector = (_) async => const FaceResult(0, null);
+    final job = await runJob(tester, 'np1');
+    expect(job.status, AiStatus.failed);
+    expect(job.noPerson, isTrue);
+    expect(
+      geminiRequests,
+      isEmpty,
+      reason: 'no paid AI call for an empty photo',
+    );
+  });
+
   test('geminiImageFrom also understands the generateContent format', () {
     final b64 = base64Encode([1, 2, 3]);
     expect(
@@ -670,6 +823,11 @@ void main() {
     }
     for (final s in kAiStyles) {
       final p = buildStylePrompt(s, BoothSettings.instance);
+      if (s.fullPrompt != null) {
+        expect(p, startsWith(s.fullPrompt!), reason: s.id);
+        expect(p, contains('no logos'), reason: s.id);
+        continue;
+      }
       expect(p, contains('STYLE: ${s.name}'));
       expect(p, contains(BoothSettings.instance.eventName));
       expect(p, contains('No text'));

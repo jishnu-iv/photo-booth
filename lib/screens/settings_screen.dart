@@ -12,6 +12,7 @@ import '../services/share_server.dart';
 import '../styles/ai_styles.dart';
 import '../styles/style_refs.dart';
 import '../widgets.dart';
+import 'staff_gate.dart';
 
 /// Hidden staff screen (long-press top-right corner of the start screen).
 /// Use it on the real hardware to check camera, orientation and network.
@@ -27,12 +28,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final cam = CameraService.instance;
   late final _event = TextEditingController(text: s.eventName);
   late final _tag = TextEditingController(text: s.hashtag);
+  late final _subtitle = TextEditingController(text: s.eventSubtitle);
+  late final _details = TextEditingController(text: s.eventDetails);
+  late final _tagline = TextEditingController(text: s.tagline);
   ImageProvider? _testShot;
-  late final _aiKey = TextEditingController(text: s.openAiKey);
+  final _aiKey = TextEditingController();
   late final _aiModel = TextEditingController(text: s.aiModel);
-  late final _gKey = TextEditingController(text: s.geminiKey);
+  final _gKey = TextEditingController();
   late final _cfAccount = TextEditingController(text: s.cfAccountId);
-  late final _cfToken = TextEditingController(text: s.cfToken);
+  final _cfToken = TextEditingController();
   late final _cfModel = TextEditingController(text: s.cfModel);
   bool _showCfToken = false;
   late final _gModel = TextEditingController(text: s.geminiModel);
@@ -40,13 +44,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _showGKey = false;
   final _aiTest = <String, String>{};
   String? _aiTesting;
-  late final _claudeKey = TextEditingController(text: s.anthropicKey);
+  final _claudeKey = TextEditingController();
   bool _showClaudeKey = false;
   String? _claudeTest;
   bool _claudeTesting = false;
 
   Future<void> _testClaude() async {
-    await _set((s) => s.anthropicKey = _claudeKey.text.trim());
+    await _saveClaude();
     setState(() {
       _claudeTesting = true;
       _claudeTest = null;
@@ -60,21 +64,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _saveAi() => _set((s) {
-    s.openAiKey = _aiKey.text.trim();
-    s.aiModel = _aiModel.text.trim().isEmpty
-        ? 'gpt-image-2.6-flare'
-        : _aiModel.text.trim();
-    s.geminiKey = _gKey.text.trim();
-    s.geminiModel = _gModel.text.trim().isEmpty
-        ? 'gemini-nano-banana-3'
-        : _gModel.text.trim();
-    s.cfAccountId = _cfAccount.text.trim();
-    s.cfToken = _cfToken.text.trim();
-    s.cfModel = _cfModel.text.trim().isEmpty
-        ? '@cf/black-forest-labs/flux-2-klein-4b'
-        : _cfModel.text.trim();
-  });
+  /// New value if typed, otherwise keep the saved one.
+  static String _keep(TextEditingController c, String saved) =>
+      c.text.trim().isEmpty ? saved : c.text.trim();
+
+  Future<void> _saveClaude() async {
+    await _set((s) => s.anthropicKey = _keep(_claudeKey, s.anthropicKey));
+    _claudeKey.clear();
+  }
+
+  Future<void> _saveAi() async {
+    await _set((s) {
+      s.openAiKey = _keep(_aiKey, s.openAiKey);
+      s.aiModel = _aiModel.text.trim().isEmpty
+          ? 'gpt-image-2.6-flare'
+          : _aiModel.text.trim();
+      s.geminiKey = _keep(_gKey, s.geminiKey);
+      s.geminiModel = _gModel.text.trim().isEmpty
+          ? 'gemini-nano-banana-3'
+          : _gModel.text.trim();
+      s.cfAccountId = _cfAccount.text.trim();
+      s.cfToken = _keep(_cfToken, s.cfToken);
+      s.cfModel = _cfModel.text.trim().isEmpty
+          ? '@cf/black-forest-labs/flux-2-klein-4b'
+          : _cfModel.text.trim();
+    });
+    for (final c in [_aiKey, _gKey, _cfToken]) {
+      c.clear();
+    }
+  }
 
   Future<void> _testAi(String provider) async {
     await _saveAi();
@@ -105,26 +123,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Key input. A saved key is never shown again: the field only says that
+  /// a key is saved (last 4 characters) and accepts a replacement. The eye
+  /// button only reveals what is being typed now.
   Widget _keyField(
     TextEditingController c,
     String label,
     String hint,
     bool show,
-    VoidCallback toggle,
-  ) => TextField(
-    controller: c,
-    obscureText: !show,
-    autocorrect: false,
-    enableSuggestions: false,
-    decoration: InputDecoration(
-      labelText: label,
-      hintText: hint,
-      suffixIcon: IconButton(
-        icon: Icon(show ? Icons.visibility_off : Icons.visibility),
-        onPressed: toggle,
+    VoidCallback toggle, {
+    String saved = '',
+    VoidCallback? onRemove,
+    bool builtIn = false,
+  }) {
+    final has = saved.trim().isNotEmpty;
+    final tail = has && saved.trim().length > 4
+        ? saved.trim().substring(saved.trim().length - 4)
+        : '';
+    return TextField(
+      controller: c,
+      obscureText: !show,
+      autocorrect: false,
+      enableSuggestions: false,
+      decoration: InputDecoration(
+        labelText: has
+            ? '$label · ${builtIn ? 'built-in' : 'saved'} (ends in …$tail)'
+            : label,
+        hintText: has ? 'Type a new key to replace it' : hint,
+        suffixIcon: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: 'Show what I type',
+              icon: Icon(show ? Icons.visibility_off : Icons.visibility),
+              onPressed: toggle,
+            ),
+            if (has && onRemove != null)
+              IconButton(
+                tooltip: 'Remove saved key',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: onRemove,
+              ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   @override
   void initState() {
@@ -287,6 +331,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
               decoration: const InputDecoration(labelText: 'Hashtag'),
               onSubmitted: (v) => _set((s) => s.hashtag = v),
             ),
+            TextField(
+              controller: _subtitle,
+              decoration: const InputDecoration(
+                labelText: 'Subtitle (e.g. BUSINESS TECH EXPO 2027)',
+              ),
+            ),
+            TextField(
+              controller: _details,
+              decoration: const InputDecoration(
+                labelText:
+                    'Date & venue (e.g. Jan 9–10 · Calicut Trade Centre)',
+              ),
+            ),
+            TextField(
+              controller: _tagline,
+              decoration: const InputDecoration(
+                labelText: 'Tagline (last word gets the brand gradient)',
+              ),
+            ),
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
@@ -294,6 +357,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onPressed: () => _set((s) {
                   s.eventName = _event.text;
                   s.hashtag = _tag.text;
+                  s.eventSubtitle = _subtitle.text;
+                  s.eventDetails = _details.text;
+                  s.tagline = _tagline.text;
                 }),
                 child: const Text('Save text'),
               ),
@@ -372,6 +438,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'AIza...',
               _showGKey,
               () => setState(() => _showGKey = !_showGKey),
+              saved: s.geminiKey,
+              builtIn: s.isBuiltIn('geminiKey', s.geminiKey),
+              onRemove: () => _set((s) => s.geminiKey = ''),
             ),
             TextField(
               controller: _gModel,
@@ -431,6 +500,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'sk-...',
               _showKey,
               () => setState(() => _showKey = !_showKey),
+              saved: s.openAiKey,
+              builtIn: s.isBuiltIn('openAiKey', s.openAiKey),
+              onRemove: () => _set((s) => s.openAiKey = ''),
             ),
             TextField(
               controller: _aiModel,
@@ -498,6 +570,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'cfut_...',
               _showCfToken,
               () => setState(() => _showCfToken = !_showCfToken),
+              saved: s.cfToken,
+              builtIn: s.isBuiltIn('cfToken', s.cfToken),
+              onRemove: () => _set((s) => s.cfToken = ''),
             ),
             TextField(
               controller: _cfModel,
@@ -535,6 +610,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onPressed: _saveAi,
                 child: const Text('Save AI settings'),
               ),
+            ),
+
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Face match pass (recommended)'),
+              subtitle: const Text(
+                'After the style is created, a second AI pass redraws the face to match '
+                'the guest\'s real face (close-up found on the device). Doubles AI usage; '
+                'skipped for group photos.',
+              ),
+              value: s.faceMatch,
+              onChanged: (v) => _set((s) => s.faceMatch = v),
             ),
 
             _section('Template reference images'),
@@ -603,22 +690,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'family-friendly) and triggers one automatic retry if it fails. '
               'Claude only checks; it does not edit images.',
             ),
-            TextField(
-              controller: _claudeKey,
-              obscureText: !_showClaudeKey,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: 'Anthropic API key',
-                hintText: 'sk-ant-...',
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    _showClaudeKey ? Icons.visibility_off : Icons.visibility,
-                  ),
-                  onPressed: () =>
-                      setState(() => _showClaudeKey = !_showClaudeKey),
-                ),
-              ),
+            _keyField(
+              _claudeKey,
+              'Anthropic API key',
+              'sk-ant-...',
+              _showClaudeKey,
+              () => setState(() => _showClaudeKey = !_showClaudeKey),
+              saved: s.anthropicKey,
+              builtIn: s.isBuiltIn('anthropicKey', s.anthropicKey),
+              onRemove: () => _set((s) => s.anthropicKey = ''),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -631,8 +711,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               runSpacing: 8,
               children: [
                 FilledButton(
-                  onPressed: () =>
-                      _set((s) => s.anthropicKey = _claudeKey.text.trim()),
+                  onPressed: _saveClaude,
                   child: const Text('Save Claude key'),
                 ),
                 OutlinedButton(
@@ -688,6 +767,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Wrap(
               spacing: 12,
               children: [
+                OutlinedButton(
+                  onPressed: () async {
+                    await StaffGate.change(context);
+                    if (mounted) setState(() {});
+                  },
+                  child: Text(
+                    s.hasStaffPin
+                        ? 'Change staff PIN'
+                        : 'Set staff PIN (optional)',
+                  ),
+                ),
+                if (s.hasStaffPin)
+                  OutlinedButton(
+                    onPressed: () async {
+                      await s.removeStaffPin();
+                      if (mounted) setState(() {});
+                    },
+                    child: const Text('Remove staff PIN'),
+                  ),
                 OutlinedButton(
                   onPressed: () => SystemNavigator.pop(),
                   child: const Text('Exit app'),

@@ -11,6 +11,7 @@ import 'package:image/image.dart' as img;
 import '../styles/ai_styles.dart';
 import '../styles/style_refs.dart';
 import 'claude_qc_service.dart';
+import 'face_crop.dart';
 import 'settings.dart';
 import 'share_server.dart';
 
@@ -32,8 +33,15 @@ class AiJob extends ChangeNotifier {
   int partials = 0;
   int attempts = 0;
 
-  /// Which provider produced the result ('gemini' / 'openai').
+  /// Which provider produced the result ('gemini' / 'openai' / 'cloudflare').
   String? provider;
+
+  /// The photo had nobody in it (the guest is asked to retake).
+  bool noPerson = false;
+
+  /// Face-match pass running / done (UI status).
+  bool faceMatching = false;
+  bool faceMatched = false;
 
   /// Last quality-check outcome, for the staff log / UI.
   QcVerdict? qc;
@@ -71,6 +79,12 @@ class AiService {
   @visibleForTesting
   static String geminiBaseUrl =
       'https://generativelanguage.googleapis.com/v1beta';
+
+  /// Finds faces in the guest photo (no face = ask to retake; one face =
+  /// close-up for the face-match pass). Overridable for tests.
+  @visibleForTesting
+  static Future<FaceResult> Function(Uint8List uprightJpeg) faceDetector =
+      FaceCrop.detect;
 
   /// Gemini Interactions API revision the request format was written for.
   static const geminiApiRevision = '2026-05-20';
@@ -131,10 +145,38 @@ class AiService {
       // Template reference image ("image 2"), downscaled, if the style has one.
       final refRaw = await StyleRefs.instance.bytesFor(job.style);
       final ref = refRaw == null ? null : await compute(_prepareRef, refRaw);
+      // Upright full photo (same rotate/mirror as on screen). Faces are
+      // found on this, so nothing is cropped away before detection.
+      final upright = await compute(
+        _prepareUpright,
+        _PrepJob(photo, s.photoTurns, s.photoMirror),
+      );
+      final found = await faceDetector(upright);
       final uploads = <String, Uint8List>{};
+      // Crop to the provider's aspect AROUND THE FACE (not the centre), so
+      // the AI always sees the whole face (mouth, chin, beard).
       Future<Uint8List> upload(String p) async => uploads[p] ??= await compute(
-        _prepareUpload,
-        _PrepJob(photo, s.photoTurns, s.photoMirror, _aspect(p)),
+        _cropUpload,
+        _CropJob(upright, _aspect(p), found.box),
+      );
+
+      // Nobody in the photo: don't pay for an AI picture of a stranger.
+      if (found.faces == 0) {
+        job.noPerson = true;
+        throw 'No person found in the photo';
+      }
+      final face = s.faceMatch ? found.closeUp : null;
+      // Keep the face close-up next to the photo so staff can check which
+      // face was used for the face-match pass (not linked from any page).
+      if (face != null) {
+        await File(
+          '${server.photosDir.path}/${job.id}_face.jpg',
+        ).writeAsBytes(face);
+      }
+      final stylePrompt = buildStylePrompt(
+        job.style,
+        s,
+        hasReference: ref != null,
       );
 
       final useQc = s.qcEnabled;
@@ -143,8 +185,38 @@ class AiService {
       for (var round = 0; round < maxRounds; round++) {
         job.attempts = round + 1;
         if (round > 0) job._set(AiStatus.generating);
-        result = await _generate(job, providers, upload, ref, s);
+        result = await _generate(
+          job,
+          providers,
+          (p) async => (stylePrompt, [await upload(p), ?ref]),
+          s,
+        );
         await job._setPreview(result);
+
+        // Face-match pass: redraw the face to match the real guest while
+        // keeping the style. If it fails, the first result is kept.
+        if (face != null) {
+          final styled = result;
+          final first = job.provider!;
+          try {
+            job.faceMatching = true;
+            job._set(AiStatus.generating);
+            result = await _generate(
+              job,
+              [first, ...providers.where((p) => p != first)],
+              (p) async => (buildFaceMatchPrompt(job.style), [styled, face]),
+              s,
+            );
+            job.faceMatched = true;
+            await job._setPreview(result);
+          } catch (e) {
+            debugPrint('AI job ${job.id}: face-match pass skipped: $e');
+            result = styled;
+            job.provider = first;
+          } finally {
+            job.faceMatching = false;
+          }
+        }
 
         if (!useQc) break;
         job._set(AiStatus.checking);
@@ -174,6 +246,11 @@ class AiService {
         '${server.photosDir.path}/${job.id}_ai.jpg',
       ).writeAsBytes(result!);
       job.framed = await _decode(framed);
+      debugPrint(
+        'AI job ${job.id} done via ${job.provider}'
+        '${job.faceMatched ? ' + face match' : ''} in '
+        '${DateTime.now().difference(job.started).inSeconds}s',
+      );
       job._set(AiStatus.done);
     } catch (e) {
       final msg = e is _RetryableError ? e.message : e.toString();
@@ -194,8 +271,7 @@ class AiService {
   Future<Uint8List> _generate(
     AiJob job,
     List<String> providers,
-    Future<Uint8List> Function(String provider) upload,
-    Uint8List? ref,
+    Future<(String, List<Uint8List>)> Function(String provider) request,
     BoothSettings s,
   ) async {
     final errors = <String>[];
@@ -203,11 +279,11 @@ class AiService {
       for (var attempt = 0; attempt < 2; attempt++) {
         if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 2));
         try {
-          final photo = await upload(p);
+          final (prompt, images) = await request(p);
           final out = switch (p) {
-            'gemini' => await _gemini(job, photo, ref, s),
-            'cloudflare' => await _cloudflare(job, photo, ref, s),
-            _ => await _openai(job, photo, ref, s),
+            'gemini' => await _gemini(job, prompt, images, s),
+            'cloudflare' => await _cloudflare(job, prompt, images, s),
+            _ => await _openai(job, prompt, images, s),
           };
           job.provider = p;
           return out;
@@ -227,27 +303,19 @@ class AiService {
   /// Gemini (Nano Banana) image editing via the Interactions API.
   Future<Uint8List> _gemini(
     AiJob job,
-    Uint8List photo,
-    Uint8List? ref,
+    String prompt,
+    List<Uint8List> images,
     BoothSettings s,
   ) async {
     final body = jsonEncode({
       'model': s.geminiModel,
       'input': [
-        {
-          'type': 'text',
-          'text': buildStylePrompt(job.style, s, hasReference: ref != null),
-        },
-        {
-          'type': 'image',
-          'mime_type': 'image/jpeg',
-          'data': base64Encode(photo),
-        },
-        if (ref != null)
+        {'type': 'text', 'text': prompt},
+        for (final im in images)
           {
             'type': 'image',
             'mime_type': 'image/jpeg',
-            'data': base64Encode(ref),
+            'data': base64Encode(im),
           },
       ],
       'response_format': {
@@ -370,12 +438,12 @@ class AiService {
   /// input_image_0 and the template as input_image_1. Output 768x1024.
   Future<Uint8List> _cloudflare(
     AiJob job,
-    Uint8List photo,
-    Uint8List? ref,
+    String prompt,
+    List<Uint8List> images,
     BoothSettings s,
   ) async {
     final fields = <String, String>{
-      'prompt': buildStylePrompt(job.style, s, hasReference: ref != null),
+      'prompt': prompt,
       'width': '768',
       'height': '1024',
     };
@@ -387,7 +455,6 @@ class AiService {
         '--$boundary\r\nContent-Disposition: form-data; name="$k"\r\n\r\n$v\r\n',
       );
     });
-    final images = [photo, ?ref];
     for (var k = 0; k < images.length; k++) {
       add(
         '--$boundary\r\nContent-Disposition: form-data; name="input_image_$k"; '
@@ -456,13 +523,13 @@ class AiService {
   /// POST /v1/images/edits with streaming partial images.
   Future<Uint8List> _openai(
     AiJob job,
-    Uint8List photo,
-    Uint8List? ref,
+    String prompt,
+    List<Uint8List> images,
     BoothSettings s,
   ) async {
     final fields = <String, String>{
       'model': s.aiModel,
-      'prompt': buildStylePrompt(job.style, s, hasReference: ref != null),
+      'prompt': prompt,
       'n': '1',
       'size': '1024x1536', // portrait; supported by every GPT Image model
       'quality': s.aiQuality,
@@ -482,7 +549,6 @@ class AiService {
       );
     });
     // Several input images (guest photo + template) use the image[] field.
-    final images = [photo, ?ref];
     for (var k = 0; k < images.length; k++) {
       add(
         '--$boundary\r\nContent-Disposition: form-data; '
@@ -689,16 +755,28 @@ class AiService {
     final border = w * 0.035;
     final innerW = w - border * 2;
     final innerH = innerW * ai.height / ai.width;
-    final banner = w * 0.2;
+    final banner = w * 0.25;
     final h = border + innerH + banner;
     final rec = ui.PictureRecorder();
     final c = Canvas(rec);
-    final c1 = style.colors.first, c2 = style.colors.last;
+    final c2 = style.colors.last;
 
-    // Frame background: style gradient.
+    // Frame background: MERGE FUTURE brand gradient (deep purple -> pink),
+    // with a hint of the style colour at the top.
     c.drawRect(
       Rect.fromLTWH(0, 0, w, h),
-      Paint()..shader = ui.Gradient.linear(Offset.zero, Offset(w, h), [c1, c2]),
+      Paint()
+        ..shader = ui.Gradient.linear(
+          Offset.zero,
+          Offset(w * 0.6, h),
+          [
+            Color.lerp(c2, const Color(0xFF1E0A3C), 0.7)!,
+            const Color(0xFF2E1065),
+            const Color(0xFF6D28D9),
+            const Color(0xFFDB2777),
+          ],
+          const [0, 0.45, 0.78, 1],
+        ),
     );
     // Photo with rounded corners and a white keyline.
     final photoRect = Rect.fromLTWH(border, border, innerW, innerH);
@@ -737,7 +815,10 @@ class AiService {
                 color: color,
                 fontSize: size,
                 fontWeight: weight,
-                fontFamily: 'Orbitron',
+                fontFamily: 'Outfit',
+                fontVariations: [
+                  ui.FontVariation('wght', weight.value.toDouble()),
+                ],
                 shadows: const [
                   Shadow(color: Color(0x88000000), blurRadius: 8),
                 ],
@@ -771,22 +852,40 @@ class AiService {
     final top = border + innerH;
     final title = para(
       s.eventName,
-      w * 0.06,
-      FontWeight.w900,
+      w * 0.07,
+      FontWeight.w800,
       Colors.white,
-      w - border * 2,
+      w - border * 2 - w * 0.05,
     );
     final sub = para(
-      '${s.hashtag}  ·  AI PHOTO BOOTH',
+      '${s.eventSubtitle}  ·  ${s.eventDetails}',
       w * 0.032,
       FontWeight.w600,
-      Colors.white.withValues(alpha: 0.85),
+      Colors.white.withValues(alpha: 0.9),
       w - border * 2,
     );
-    final block = title.height + sub.height + w * 0.012;
+    final tag = para(
+      '${s.hashtag}  ·  AI PHOTO BOOTH',
+      w * 0.027,
+      FontWeight.w500,
+      Colors.white.withValues(alpha: 0.7),
+      w - border * 2,
+    );
+    final gap = w * 0.012;
+    final block = title.height + sub.height + tag.height + gap * 2;
     final y0 = top + (banner - block) / 2;
     c.drawParagraph(title, Offset(border, y0));
-    c.drawParagraph(sub, Offset(border, y0 + title.height + w * 0.012));
+    // Brand yellow dot after the event name.
+    c.drawCircle(
+      Offset(border + title.longestLine + w * 0.018, y0 + title.height * 0.72),
+      w * 0.011,
+      Paint()..color = const Color(0xFFFACC15),
+    );
+    c.drawParagraph(sub, Offset(border, y0 + title.height + gap));
+    c.drawParagraph(
+      tag,
+      Offset(border, y0 + title.height + gap + sub.height + gap),
+    );
 
     final out = await rec.endRecording().toImage(w.round(), h.round());
     final bytes = await out.toByteData(format: ui.ImageByteFormat.png);
@@ -807,40 +906,62 @@ class _RetryableError implements Exception {
 // ---------------------------------------------------------------------------
 
 class _PrepJob {
-  _PrepJob(this.jpeg, this.turns, this.mirror, this.aspect);
+  _PrepJob(this.jpeg, this.turns, this.mirror);
   final Uint8List jpeg;
   final int turns;
   final bool mirror;
-  final double aspect;
 }
 
-/// Upright + same rotate/mirror as on screen, crop to the provider's output
-/// aspect, downscale to max 1536 px tall and re-encode.
-Uint8List _prepareUpload(_PrepJob job) {
+/// Upright + same rotate/mirror as on screen, long side max 1600 px.
+Uint8List _prepareUpright(_PrepJob job) {
   var im = img.bakeOrientation(img.decodeImage(job.jpeg)!);
   if (job.turns % 4 != 0) {
     im = img.copyRotate(im, angle: 90 * (job.turns % 4));
   }
   if (job.mirror) im = img.flipHorizontal(im);
-  final aspect = im.width / im.height;
-  if (aspect > job.aspect) {
-    final cw = (im.height * job.aspect).round();
-    im = img.copyCrop(
-      im,
-      x: (im.width - cw) ~/ 2,
-      y: 0,
-      width: cw,
-      height: im.height,
-    );
-  } else if (aspect < job.aspect) {
-    final ch = (im.width / job.aspect).round();
-    im = img.copyCrop(
-      im,
-      x: 0,
-      y: (im.height - ch) ~/ 2,
-      width: im.width,
-      height: ch,
-    );
+  final long = im.width > im.height ? im.width : im.height;
+  if (long > 1600) {
+    im = im.width > im.height
+        ? img.copyResize(
+            im,
+            width: 1600,
+            interpolation: img.Interpolation.cubic,
+          )
+        : img.copyResize(
+            im,
+            height: 1600,
+            interpolation: img.Interpolation.cubic,
+          );
+  }
+  return img.encodeJpg(im, quality: 92);
+}
+
+class _CropJob {
+  _CropJob(this.jpeg, this.aspect, this.face);
+  final Uint8List jpeg;
+  final double aspect;
+
+  /// Main face box, normalised 0..1 (null = centre crop).
+  final Rect? face;
+}
+
+/// Crops to [aspect] with the face horizontally centred and at about 40%
+/// of the height (classic portrait framing), max 1536 px tall.
+Uint8List _cropUpload(_CropJob job) {
+  var im = img.decodeImage(job.jpeg)!;
+  final w = im.width, h = im.height;
+  final f = job.face;
+  final fx = f == null ? 0.5 : f.center.dx;
+  final fy = f == null ? 0.5 : f.center.dy;
+  if (w / h > job.aspect) {
+    final cw = (h * job.aspect).round();
+    final x = (fx * w - cw / 2).round().clamp(0, w - cw);
+    im = img.copyCrop(im, x: x, y: 0, width: cw, height: h);
+  } else if (w / h < job.aspect) {
+    final ch = (w / job.aspect).round();
+    final target = f == null ? (h - ch) / 2 : fy * h - ch * 0.4;
+    final y = target.round().clamp(0, h - ch);
+    im = img.copyCrop(im, x: 0, y: y, width: w, height: ch);
   }
   if (im.height > 1536) {
     im = img.copyResize(

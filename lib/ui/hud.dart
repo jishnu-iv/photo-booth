@@ -9,29 +9,37 @@ import 'package:flutter/material.dart';
 class Hud {
   Hud._();
 
-  static const bg = Color(0xFF04060D);
-  static const panel = Color(0xCC0A1022);
-  static const cyan = Color(0xFF00E5FF);
-  static const magenta = Color(0xFFFF2BD6);
-  static const violet = Color(0xFF8B5CF6);
-  static const green = Color(0xFF39FF88);
-  static const amber = Color(0xFFFFC14D);
-  static const dim = Color(0xB3CFFAFE);
+  // MERGE FUTURE brand palette (deep purple, violet -> pink, yellow dot).
+  static const bg = Color(0xFF14072B);
+  static const panel = Color(0xCC24104A);
+  static const cyan = Color(0xFFB794FF); // primary accent (lavender violet)
+  static const magenta = Color(0xFFEC4899); // brand pink
+  static const violet = Color(0xFF7C3AED);
+  static const green = Color(0xFF4ADE80);
+  static const amber = Color(0xFFFACC15); // brand yellow dot
+  static const dim = Color(0xB3E9DDFF);
+
+  /// Brand gradient (as in "Chase the Change").
+  static const brand = [
+    Color(0xFFA78BFA),
+    Color(0xFFD946EF),
+    Color(0xFFEC4899),
+  ];
 
   static List<Shadow> glow(Color c, [double blur = 16]) => [
     Shadow(color: c.withValues(alpha: 0.9), blurRadius: blur),
     Shadow(color: c.withValues(alpha: 0.45), blurRadius: blur * 2.5),
   ];
 
-  /// Headline font (Orbitron).
+  /// Headline font (Outfit, bold geometric like the MERGE FUTURE site).
   static TextStyle display(
     double size, {
     Color color = Colors.white,
     Color? glowColor,
-    double weight = 800,
-    double spacing = 3,
+    double weight = 750,
+    double spacing = 0.5,
   }) => TextStyle(
-    fontFamily: 'Orbitron',
+    fontFamily: 'Outfit',
     fontSize: size,
     fontWeight: FontWeight.normal,
     fontVariations: [ui.FontVariation('wght', weight)],
@@ -41,28 +49,27 @@ class Hud {
     shadows: glowColor == null ? null : glow(glowColor, size * 0.25),
   );
 
-  /// Body / label font (Rajdhani).
+  /// Body / label font (Outfit).
   static TextStyle label(
     double size, {
     Color color = Colors.white,
     FontWeight weight = FontWeight.w600,
     double spacing = 1.2,
   }) => TextStyle(
-    fontFamily: 'Rajdhani',
+    fontFamily: 'Outfit',
     fontSize: size,
     fontWeight: weight,
+    // Outfit is a variable font: set the weight axis explicitly.
+    fontVariations: [ui.FontVariation('wght', weight.value.toDouble())],
     letterSpacing: spacing,
     color: color,
     height: 1.15,
   );
 
-  /// Panel shape with two cut corners (top-left, bottom-right).
+  /// Rounded panel shape ([cut] = corner radius), like the brand's cards.
   static ShapeBorder shape({double cut = 18, Color? side, double width = 2}) =>
-      BeveledRectangleBorder(
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(cut),
-          bottomRight: Radius.circular(cut),
-        ),
+      RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(cut),
         side: side == null
             ? BorderSide.none
             : BorderSide(color: side, width: width),
@@ -268,62 +275,64 @@ class _GridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final r = Offset.zero & size;
-    if (opaque) canvas.drawRect(r, Paint()..color = Hud.bg);
+    final w = size.width, h = size.height;
+    if (opaque) {
+      canvas.drawRect(
+        r,
+        Paint()
+          ..shader = ui.Gradient.linear(
+            Offset.zero,
+            Offset(0, h),
+            const [Color(0xFF12062A), Color(0xFF1E0A3C), Color(0xFF2A0B45)],
+            const [0, 0.55, 1],
+          ),
+      );
+    }
+    // Soft glows: pink "beam" top-right, violet bottom-left.
+    final t = a.value * math.pi * 2;
     canvas.drawRect(
       r,
       Paint()
         ..shader = ui.Gradient.radial(
-          Offset(size.width * 0.5, size.height * 0.04),
-          size.width * 0.9,
-          [Hud.cyan.withValues(alpha: 0.16), Colors.transparent],
+          Offset(w * (0.85 + 0.05 * math.sin(t)), h * 0.08),
+          w * 0.9,
+          [Hud.magenta.withValues(alpha: 0.22), Colors.transparent],
         ),
     );
     canvas.drawRect(
       r,
       Paint()
         ..shader = ui.Gradient.radial(
-          Offset(size.width * 0.9, size.height * 0.96),
-          size.width * 0.9,
-          [Hud.magenta.withValues(alpha: 0.14), Colors.transparent],
+          Offset(w * 0.1, h * (0.9 + 0.03 * math.cos(t))),
+          w,
+          [Hud.violet.withValues(alpha: 0.30), Colors.transparent],
         ),
     );
 
-    // Grid, scrolling slowly downwards.
-    const step = 48.0;
-    final g = Paint()
-      ..color = Hud.cyan.withValues(alpha: 0.07)
-      ..strokeWidth = 1;
-    for (var x = 0.0; x <= size.width; x += step) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), g);
+    // Flowing wave lines near the bottom, like the brand artwork.
+    for (var k = 0; k < 7; k++) {
+      final path = Path();
+      final base = h * (0.78 + k * 0.03);
+      final amp = h * (0.012 + k * 0.003);
+      for (var x = 0.0; x <= w; x += 8) {
+        final y =
+            base +
+            amp * math.sin(x / w * math.pi * 3 + t + k * 0.6) +
+            amp * 0.5 * math.sin(x / w * math.pi * 7 - t * 1.5);
+        x == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2
+          ..color = Color.lerp(
+            Hud.cyan,
+            Hud.magenta,
+            k / 6,
+          )!.withValues(alpha: 0.10 + k * 0.025),
+      );
     }
-    final drift = (a.value * step * 4) % step;
-    for (var y = drift - step; y <= size.height; y += step) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), g);
-    }
-
-    // Scan band
-    final y = a.value * (size.height + 240) - 120;
-    canvas.drawRect(
-      Rect.fromLTWH(0, y - 120, size.width, 240),
-      Paint()
-        ..shader = ui.Gradient.linear(
-          Offset(0, y - 120),
-          Offset(0, y + 120),
-          [
-            Colors.transparent,
-            Hud.cyan.withValues(alpha: 0.07),
-            Colors.transparent,
-          ],
-          const [0, 0.5, 1],
-        ),
-    );
-    canvas.drawLine(
-      Offset(0, y),
-      Offset(size.width, y),
-      Paint()
-        ..color = Hud.cyan.withValues(alpha: 0.18)
-        ..strokeWidth = 1.5,
-    );
   }
 
   @override

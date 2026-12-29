@@ -31,6 +31,8 @@ class AiStyle {
     required this.tagline,
     required this.look,
     this.photoreal = false,
+    this.fullPrompt,
+    this.faceRender,
   });
 
   final String id;
@@ -49,6 +51,15 @@ class AiStyle {
   /// and scene change. Otherwise the whole image is redrawn in the style
   /// while keeping everyone recognisable.
   final bool photoreal;
+
+  /// Complete prompt for styles that need their own composition (e.g. the
+  /// figurine product shot). Replaces the generic portrait instructions;
+  /// the booth's safety rules are still appended.
+  final String? fullPrompt;
+
+  /// How the face-match pass should render the face (overrides the
+  /// photoreal / art-style default).
+  final String? faceRender;
 }
 
 const kAiStyles = <AiStyle>[
@@ -65,6 +76,20 @@ const kAiStyles = <AiStyle>[
         'acrylic base on a modern computer desk; behind it a premium collector box with the '
         'figure\'s artwork (no words), and a monitor showing the 3D modelling of the figure; soft '
         'natural indoor light, realistic product photography',
+    fullPrompt:
+        'A high-resolution commercial product photograph of an incredibly detailed 1/7 scale '
+        'collectible figure of the person in the photo. The figure has exactly the same face as '
+        'the person in the photo: the same face shape, eyes, eyebrows, nose, lips, moustache and '
+        'beard, skin tone, hairstyle and hair colour, sculpted with realistic skin. It wears a '
+        'stylish smart-casual outfit with intricate clothing textures and stands on a pristine, '
+        'transparent circular acrylic base on a modern artist\'s desk surface. Eye-level '
+        'close-up, the figure\'s face large and sharp in focus. In the soft-focus background, a '
+        'computer monitor displays the complex 3D sculpting model of this same figure, and beside '
+        'it stands the figure\'s premium collector box with artwork of the figure. Soft natural '
+        'studio light, realistic product photography.',
+    faceRender:
+        'Render it as a finely sculpted and painted collectible-figure face with realistic skin; '
+        'keep the outfit, pose, base, desk, monitor and box exactly the same.',
   ),
   AiStyle(
     id: 'retro_bollywood',
@@ -682,6 +707,14 @@ KEEP EVERY PERSON RECOGNISABLE
 - Redraw the whole image in the style, but each person must still be instantly recognisable as
   themselves: keep their face shape, facial features, skin tone, hairstyle and hair colour,
   facial hair, glasses and expression, translated faithfully into the style.''';
+  if (style.fullPrompt != null) {
+    return '''
+${style.fullPrompt}$images
+- Keep the same number of people as in the photo; do not add or remove anyone.
+- Tasteful and flattering, suitable for a professional public event.
+- Completely original designs: no logos, emblems or characters from existing movies, comics,
+  games or brands. No readable text, letters or watermarks${hasReference ? ' (except event branding copied from image 2)' : ''}.''';
+  }
   return '''
 Transform this photo into a premium, cinematic portrait for an AI photo booth at the
 "${s.eventName}" technology event.
@@ -701,4 +734,27 @@ RULES
 - Vertical portrait composition with the people large and centred, upper body visible.
 - Award-winning quality: rich detail, beautiful lighting, polished like a movie poster or
   magazine cover, looks stunning on a big screen.''';
+}
+
+/// Second pass: image 1 = the styled result, image 2 = close-up of the
+/// guest's real face. Redraws only the face so it matches the real person.
+String buildFaceMatchPrompt(AiStyle style) {
+  final render = style.faceRender != null
+      ? style.faceRender!
+      : style.photoreal
+      ? 'Keep it photorealistic with natural skin texture.'
+      : 'Render the face in exactly the same art style as the rest of image 1 '
+            '(same brushwork, line work, shading and colours), not as a photo.';
+  return '''
+Image 1 is a styled portrait ("${style.name}") created for a photo booth. Image 2 is a close-up
+photo of the real person.
+
+Edit image 1 so the face is unmistakably the person from image 2: exactly the same face shape,
+jawline, eyes, eyebrows, nose, lips, smile, facial hair, skin tone and complexion, age, hairline,
+hairstyle and glasses (if any). Do not lighten or darken the skin. Do not beautify, slim or age
+the face.
+
+Keep everything else in image 1 exactly the same: outfit, accessories, pose, head angle, lighting,
+colours, background, framing and composition. $render
+Seamless and natural, as if the person really posed for it. No text.''';
 }
